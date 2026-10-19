@@ -1,0 +1,1819 @@
+import { useState, useEffect, useRef } from "react";
+import AdminPanel from "./AdminPanel";
+import ClientPortal from "./ClientPortal";
+import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
+import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, PACKAGING_FEE, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession } from "./adminStore";
+
+function naira(n: number): string {
+  return "₦" + n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/** Submits a website form to the server; tracks sending/error state. */
+function useEnquirySubmit(type: EnquiryType) {
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [website, setWebsite] = useState(""); // spam trap — hidden from humans
+  const send = async (data: Record<string, unknown>) => {
+    setSending(true);
+    setError("");
+    try {
+      await submitEnquiry(type, { ...data, name: String(data.name ?? ""), email: String(data.email ?? ""), website });
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Sorry, something went wrong. Please try again.");
+      return false;
+    } finally {
+      setSending(false);
+    }
+  };
+  const honeypot = (
+    <input
+      type="text"
+      name="website"
+      tabIndex={-1}
+      autoComplete="off"
+      aria-hidden="true"
+      value={website}
+      onChange={(e) => setWebsite(e.target.value)}
+      style={{ position: "absolute", left: "-9999px", width: 1, height: 1, opacity: 0 }}
+    />
+  );
+  return { send, sending, error, honeypot };
+}
+
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+type Modal = "track" | "enquiry" | "invoice" | "payment" | "rateRequest" | null;
+type NavPage = "home" | "services" | "rates" | "how" | "about" | "contact" | "portal";
+
+// ─── Data ─────────────────────────────────────────────────────────────────────
+
+const SERVICES = [
+  {
+    icon: "✈",
+    title: "International Air Freight",
+    desc: "Time-critical cargo moved globally via trusted airline partners. Door-to-door tracking and customs clearance included.",
+    detail: "Ideal for high-value, urgent, or perishable cargo. We handle AWB documentation, NDLEA compliance, and customs processing.",
+  },
+  {
+    icon: "🚢",
+    title: "International Sea Freight",
+    desc: "Cost-effective ocean shipping for bulk cargo — FCL and LCL options with full port-to-port coverage.",
+    detail: "Best for heavy or oversized cargo. We manage Bill of Lading, cargo manifests, and destination broker coordination.",
+  },
+  {
+    icon: "📦",
+    title: "Cargo Packaging",
+    desc: "Professional packaging and crating services that protect your goods and meet international shipping standards.",
+    detail: "Expert wrapping, strapping, and labelling ensuring compliance with IATA and IMO standards for safe transit.",
+  },
+  {
+    icon: "🏭",
+    title: "Cargo Warehousing",
+    desc: "Secure storage facilities with inventory management before dispatch — short and long-term options available.",
+    detail: "Climate-controlled, 24/7 monitored storage with real-time inventory access and flexible retrieval schedules.",
+  },
+  {
+    icon: "🚚",
+    title: "Doorstep Delivery",
+    desc: "Final-mile delivery direct to your address at the destination. Safe, punctual, professionally handled.",
+    detail: "Tracked door delivery at destination countries with signature confirmation and real-time ETA updates.",
+  },
+  {
+    icon: "🏢",
+    title: "Office Pick-Up",
+    desc: "Collect your cleared shipment from our destination offices at your convenience — flexible collection hours.",
+    detail: "Our destination offices are staffed Mon–Sat. Bring your collection reference and valid ID for quick release.",
+  },
+];
+
+// Rates are loaded live from the admin store so frontend always reflects admin changes
+
+const STEPS = [
+  { n: "01", title: "Make Enquiry", desc: "Submit cargo details online or call our team for a tailored rate quote." },
+  { n: "02", title: "Drop Off Cargo", desc: "Bring your shipment to our warehouse. We inspect, weigh, and package professionally." },
+  { n: "03", title: "Documentation", desc: "We handle all customs paperwork — NDLEA clearance, export docs, airline/shipping manifests." },
+  { n: "04", title: "In Transit", desc: "Your cargo is handed to the airline or shipping line. Track it live on our portal." },
+  { n: "05", title: "Destination Clearance", desc: "Our broker clears your shipment at the destination port or airport swiftly." },
+  { n: "06", title: "Delivery / Pick-Up", desc: "You receive a call from our destination office to arrange doorstep delivery or office collection." },
+];
+
+// Tracking reads from the Supabase edge function (see adminStore.ts)
+
+// ─── Components ───────────────────────────────────────────────────────────────
+
+function NavBar({ activePage, onNav, clientSignedIn }: { activePage: NavPage; onNav: (p: NavPage) => void; clientSignedIn: boolean }) {
+  const [scrolled, setScrolled] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  useEffect(() => {
+    const h = () => setScrolled(window.scrollY > 40);
+    window.addEventListener("scroll", h);
+    return () => window.removeEventListener("scroll", h);
+  }, []);
+
+  const links: { id: NavPage; label: string }[] = [
+    { id: "home", label: "Home" },
+    { id: "services", label: "Services" },
+    { id: "rates", label: "Shipping Rates" },
+    { id: "how", label: "How It Works" },
+    { id: "about", label: "About Us" },
+    { id: "contact", label: "Contact" },
+  ];
+
+  return (
+    <nav
+      className={`fixed top-0 left-0 right-0 z-50 transition-all duration-300 ${
+        scrolled ? "bg-[#0B1929] shadow-xl py-3" : "bg-[#0B1929]/90 backdrop-blur-md py-4"
+      }`}
+    >
+      <div className="max-w-7xl mx-auto px-6 flex items-center justify-between">
+        {/* Logo */}
+        <button onClick={() => onNav("home")} className="flex items-center gap-3 group">
+          <div className="w-10 h-10 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] font-bold text-lg" style={{ clipPath: "polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%)" }}>
+            H
+          </div>
+          <div className="text-left">
+            <div className="text-white font-semibold text-sm leading-tight tracking-wide">Hamsy-G Global</div>
+            <div className="text-[#C9A84C] text-xs tracking-widest uppercase">Logistics LTD</div>
+          </div>
+        </button>
+
+        {/* Desktop Nav */}
+        <div className="hidden lg:flex items-center gap-7">
+          {links.map((l) => (
+            <button
+              key={l.id}
+              onClick={() => onNav(l.id)}
+              className={`nav-link text-sm font-medium tracking-wide transition-colors ${
+                activePage === l.id ? "text-[#C9A84C]" : "text-white/80 hover:text-white"
+              }`}
+            >
+              {l.label}
+            </button>
+          ))}
+        </div>
+
+        {/* CTA */}
+        <div className="hidden lg:flex items-center gap-3">
+        <button
+          onClick={() => onNav("portal")}
+          className={`px-4 py-2 text-sm border ${activePage === "portal" ? "border-[#C9A84C] text-[#C9A84C]" : "border-white/30 text-white/90 hover:border-white"}`}
+        >
+          {clientSignedIn ? "My Account" : "Client Login"}
+        </button>
+        <button
+          onClick={() => onNav("contact")}
+          className="btn-gold px-5 py-2 text-sm rounded-sm"
+        >
+          Get a Quote
+        </button>
+        </div>
+
+        {/* Mobile toggle */}
+        <button
+          className="lg:hidden text-white p-2"
+          onClick={() => setMobileOpen(!mobileOpen)}
+        >
+          <div className={`w-6 h-0.5 bg-white transition-all mb-1.5 ${mobileOpen ? "rotate-45 translate-y-2" : ""}`} />
+          <div className={`w-6 h-0.5 bg-white transition-all mb-1.5 ${mobileOpen ? "opacity-0" : ""}`} />
+          <div className={`w-6 h-0.5 bg-white transition-all ${mobileOpen ? "-rotate-45 -translate-y-2" : ""}`} />
+        </button>
+      </div>
+
+      {/* Mobile menu */}
+      {mobileOpen && (
+        <div className="lg:hidden bg-[#0B1929] border-t border-white/10 px-6 py-4 flex flex-col gap-4">
+          <button
+            onClick={() => { onNav("portal"); setMobileOpen(false); }}
+            className={`text-sm font-medium text-left ${activePage === "portal" ? "text-[#C9A84C]" : "text-white"}`}
+          >
+            👤 {clientSignedIn ? "My Account" : "Client Login"}
+          </button>
+          {links.map((l) => (
+            <button
+              key={l.id}
+              onClick={() => { onNav(l.id); setMobileOpen(false); }}
+              className={`text-sm font-medium text-left ${activePage === l.id ? "text-[#C9A84C]" : "text-white/80"}`}
+            >
+              {l.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </nav>
+  );
+}
+
+function Hero({ onModal, onNav }: { onModal: (m: Modal) => void; onNav: (p: NavPage) => void }) {
+  return (
+    <section className="relative min-h-screen flex items-center overflow-hidden bg-[#0B1929]">
+      {/* Background image with overlay */}
+      <div className="absolute inset-0">
+        <img
+          src="https://images.unsplash.com/photo-1566576912321-d58ddd7a6088?w=1600&h=900&fit=crop&auto=format"
+          alt="Cargo freight at dusk"
+          className="w-full h-full object-cover opacity-25"
+        />
+        <div className="absolute inset-0 bg-gradient-to-r from-[#0B1929] via-[#0B1929]/80 to-transparent" />
+      </div>
+
+      {/* Grid lines */}
+      <div className="absolute inset-0 opacity-5" style={{ backgroundImage: "linear-gradient(var(--gold) 1px, transparent 1px), linear-gradient(90deg, var(--gold) 1px, transparent 1px)", backgroundSize: "80px 80px" }} />
+
+      <div className="relative max-w-7xl mx-auto px-6 pt-28 pb-20 grid lg:grid-cols-2 gap-16 items-center">
+        <div>
+          <div className="inline-flex items-center gap-2 bg-[#C9A84C]/10 border border-[#C9A84C]/30 px-4 py-1.5 mb-8">
+            <span className="w-2 h-2 rounded-full bg-[#C9A84C] animate-pulse" />
+            <span className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium">Global Freight & Forwarding</span>
+          </div>
+
+          <h1 className="serif text-5xl lg:text-7xl text-white leading-[1.05] mb-6">
+            Your Cargo,
+            <br />
+            <span className="text-[#C9A84C]">Delivered</span>
+            <br />
+            Worldwide.
+          </h1>
+
+          <p className="text-white/60 text-lg leading-relaxed mb-10 max-w-md">
+            Hamsy-G Global Logistics provides end-to-end freight solutions — air, sea, warehousing, and last-mile delivery — with full customs compliance and real-time tracking.
+          </p>
+
+          <div className="flex flex-wrap gap-4">
+            <button onClick={() => onModal("enquiry")} className="btn-gold px-8 py-3.5 rounded-sm text-sm">
+              Make an Enquiry
+            </button>
+            <button onClick={() => onModal("track")} className="btn-outline px-8 py-3.5 rounded-sm text-sm">
+              Track Shipment
+            </button>
+          </div>
+
+          {/* Stats */}
+          <div className="grid grid-cols-3 gap-8 mt-16 pt-10 border-t border-white/10">
+            {[["150+", "Routes Covered"], ["99%", "On-Time Rate"], ["5K+", "Clients Served"]].map(([v, l]) => (
+              <div key={l}>
+                <div className="serif text-3xl text-[#C9A84C]">{v}</div>
+                <div className="text-white/50 text-xs tracking-wide mt-1">{l}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Quick track panel */}
+        <div className="hidden lg:block">
+          <div className="bg-white/5 backdrop-blur-sm border border-white/10 p-8">
+            <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-6">Quick Track</div>
+            <TrackingForm inline />
+          </div>
+        </div>
+      </div>
+
+      {/* Scroll hint */}
+      {/* <div className="absolute bottom-8 left-1/2 -translate-x-1/2 flex flex-col items-center gap-2 text-white/30">
+        <span className="text-xs tracking-widest uppercase">Scroll</span>
+        <div className="w-px h-10 bg-gradient-to-b from-white/30 to-transparent animate-pulse" />
+      </div> */}
+    </section>
+  );
+}
+
+function TrackingForm({ inline = false }: { inline?: boolean }) {
+  const [ref, setRef] = useState("");
+  const [result, setResult] = useState<TrackedShipment | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const handleTrack = async () => {
+    if (!ref.trim() || loading) return;
+    setError("");
+    setResult(null);
+    setLoading(true);
+    try {
+      const r = await trackShipment(ref);
+      if (r) setResult(r);
+      else setError("No shipment found. Please check your reference number or contact our office.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Something went wrong. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div>
+      <div className="flex gap-2">
+        <input
+          value={ref}
+          onChange={(e) => setRef(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && handleTrack()}
+          placeholder="Enter tracking number (e.g. HGG-2026-AB12CD)"
+          className={`flex-1 px-4 py-3 text-sm border font-mono ${
+            inline
+              ? "bg-white/10 border-white/20 text-white placeholder-white/30"
+              : "bg-white border-[#d4cbbf] text-[#0B1929] placeholder-gray-400"
+          } rounded-sm`}
+        />
+        <button
+          onClick={handleTrack}
+          disabled={loading || !ref}
+          className="btn-gold px-5 py-3 text-sm rounded-sm whitespace-nowrap disabled:opacity-50"
+        >
+          {loading ? "..." : "Track"}
+        </button>
+      </div>
+
+      {error && <p className="text-red-400 text-xs mt-3">{error}</p>}
+
+      {result && (
+        <div className="mt-6">
+          <div className={`flex items-center justify-between mb-5 pb-4 border-b ${inline ? "border-white/10" : "border-[#d4cbbf]"}`}>
+            <div>
+              <div className={`text-xs tracking-widest uppercase mb-1 ${inline ? "text-white/40" : "text-[#4a5568]"}`}>Status</div>
+              <div className="text-[#C9A84C] font-semibold">{result.status}</div>
+            </div>
+            <div className="text-right">
+              <div className={`text-xs tracking-widest uppercase mb-1 ${inline ? "text-white/40" : "text-[#4a5568]"}`}>ETA</div>
+              <div className={`font-semibold ${inline ? "text-white" : "text-[#0B1929]"}`}>{result.eta || "—"}</div>
+            </div>
+          </div>
+          <div className={`text-xs mb-2 ${inline ? "text-white/50" : "text-[#4a5568]"}`}>
+            Route: <span className={inline ? "text-white" : "text-[#0B1929] font-medium"}>{result.origin} → {result.destination}</span>
+          </div>
+          <div className={`text-xs mb-4 ${inline ? "text-white/50" : "text-[#4a5568]"}`}>
+            Current location: <span className={inline ? "text-white" : "text-[#0B1929] font-medium"}>{result.location}</span>
+          </div>
+          <div className="space-y-3">
+            {result.steps.map((s) => (
+              <div key={s.label} className="flex items-center gap-3">
+                <div className={`w-4 h-4 flex-shrink-0 flex items-center justify-center text-xs ${s.done ? "bg-[#C9A84C]" : inline ? "bg-white/10 border border-white/20" : "bg-gray-100 border border-gray-300"}`}>
+                  {s.done && <span className="text-[#0B1929] text-[10px] font-bold">✓</span>}
+                </div>
+                <span className={`flex-1 text-xs ${s.done ? (inline ? "text-white" : "text-[#0B1929]") : "text-gray-400"}`}>{s.label}</span>
+                <span className={`text-xs mono ${s.done ? "text-[#C9A84C]" : "text-gray-400"}`}>{s.date}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ServicesSection() {
+  const [active, setActive] = useState<number | null>(null);
+
+  return (
+    <section id="services" className="py-24 bg-[#F5F0E8]">
+      <div className="max-w-7xl mx-auto px-6">
+        <div className="mb-16">
+          <div className="divider" />
+          <h2 className="serif text-4xl lg:text-5xl text-[#0B1929] mb-4">Our Services</h2>
+          <p className="text-[#4a5568] max-w-xl">
+            End-to-end freight solutions built around your cargo's unique needs — from origin to final delivery.
+          </p>
+        </div>
+
+        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {SERVICES.map((s, i) => (
+            <div
+              key={s.title}
+              className="service-card bg-white border border-[#d4cbbf] p-8 cursor-pointer"
+              onClick={() => setActive(active === i ? null : i)}
+            >
+              <div className="text-4xl mb-5">{s.icon}</div>
+              <h3 className="serif text-xl text-[#0B1929] mb-3">{s.title}</h3>
+              <p className="text-[#4a5568] text-sm leading-relaxed">{s.desc}</p>
+              {active === i && (
+                <div className="mt-5 pt-5 border-t border-[#d4cbbf]">
+                  <p className="text-[#0B1929] text-sm leading-relaxed">{s.detail}</p>
+                </div>
+              )}
+              <div className="mt-5 flex items-center gap-2 text-[#C9A84C] text-xs font-semibold tracking-wide uppercase">
+                <span>{active === i ? "Show less" : "Learn more"}</span>
+                <span>{active === i ? "↑" : "→"}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function RatesSection({ onModal }: { onModal: (m: Modal) => void }) {
+  const [rates, setRates] = useState<ShippingRate[]>([]);
+  const [ratesState, setRatesState] = useState<"loading" | "ready" | "error">("loading");
+  useEffect(() => {
+    loadRates()
+      .then((r) => { setRates(r); setRatesState("ready"); })
+      .catch(() => setRatesState("error"));
+  }, []);
+
+  return (
+    <section id="rates" className="py-24 bg-[#0B1929]">
+      <div className="max-w-7xl mx-auto px-6">
+        <div className="mb-16">
+          <div className="divider" />
+          <h2 className="serif text-4xl lg:text-5xl text-white mb-4">Shipping Rates</h2>
+          <p className="text-white/50 max-w-xl">
+            Indicative rates per kg from Nigeria. Final pricing depends on cargo dimensions, type, and route specifics. Request a precise quote below.
+          </p>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[600px]">
+            <thead>
+              <tr className="border-b border-white/10">
+                <th className="text-left text-[#C9A84C] text-xs tracking-widest uppercase pb-4 font-medium">Route</th>
+                <th className="text-left text-[#C9A84C] text-xs tracking-widest uppercase pb-4 font-medium">Air Freight</th>
+                <th className="text-left text-[#C9A84C] text-xs tracking-widest uppercase pb-4 font-medium">Sea Freight</th>
+                <th className="text-left text-[#C9A84C] text-xs tracking-widest uppercase pb-4 font-medium">Min. Weight</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rates.map((r, i) => (
+                <tr key={r.id} className={`border-b border-white/5 hover:bg-white/3 transition-colors ${i % 2 === 0 ? "" : "bg-white/2"}`}>
+                  <td className="py-4 text-white font-medium">{r.route}</td>
+                  <td className="py-4 text-[#C9A84C] mono">₦{r.air.toLocaleString("en-NG")}/kg</td>
+                  <td className="py-4 text-[#C9A84C] mono">₦{r.sea.toLocaleString("en-NG")}/kg</td>
+                  <td className="py-4 text-white/50 mono">{r.minKg}kg</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {ratesState === "loading" && <p className="text-white/40 text-sm py-6">Loading current rates…</p>}
+          {ratesState === "error" && (
+            <p className="text-white/50 text-sm py-6">
+              We couldn't load the latest rates right now. Please refresh the page or request a custom quote below.
+            </p>
+          )}
+        </div>
+
+        <div className="mt-12 flex flex-wrap gap-4 items-center justify-between border-t border-white/10 pt-8">
+          <p className="text-white/40 text-sm">
+            * Rates are indicative and exclude duties, taxes, and destination charges. Packaging is additional.
+          </p>
+          <button onClick={() => onModal("rateRequest")} className="btn-gold px-6 py-3 text-sm rounded-sm">
+            Request Custom Quote
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function HowItWorksSection() {
+  return (
+    <section id="how" className="py-24 bg-[#F5F0E8]">
+      <div className="max-w-7xl mx-auto px-6">
+        <div className="mb-16">
+          <div className="divider" />
+          <h2 className="serif text-4xl lg:text-5xl text-[#0B1929] mb-4">How It Works</h2>
+          <p className="text-[#4a5568] max-w-xl">
+            A clear, proven process from your enquiry to delivery — every step managed by our expert team.
+          </p>
+        </div>
+
+        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-12">
+          {STEPS.map((s) => (
+            <div key={s.n} className="relative">
+              <div className="flex items-start gap-5">
+                <div className="flex-shrink-0">
+                  <div className="w-12 h-12 bg-[#0B1929] flex items-center justify-center">
+                    <span className="mono text-[#C9A84C] text-sm font-bold">{s.n}</span>
+                  </div>
+                </div>
+                <div>
+                  <h3 className="serif text-lg text-[#0B1929] mb-2">{s.title}</h3>
+                  <p className="text-[#4a5568] text-sm leading-relaxed">{s.desc}</p>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Visual journey strip */}
+        <div className="mt-20 bg-[#0B1929] p-8">
+          <div className="flex items-center justify-between overflow-x-auto gap-4 min-w-0">
+            {["Lagos, NG", "→", "Customs", "→", "Airline / Ship", "→", "Transit", "→", "Destination", "→", "Your Door"].map((item, i) => (
+              <div key={i} className={`text-xs flex-shrink-0 ${item === "→" ? "text-[#C9A84C] text-lg" : "text-white font-medium tracking-wide"}`}>
+                {item}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function AboutSection() {
+  return (
+    <section id="about" className="py-24 bg-white">
+      <div className="max-w-7xl mx-auto px-6 grid lg:grid-cols-2 gap-16 items-center">
+        <div>
+          <div className="divider" />
+          <h2 className="serif text-4xl lg:text-5xl text-[#0B1929] mb-6">
+            About<br /><span className="text-[#C9A84C]">Hamsy-G Global</span>
+          </h2>
+          <p className="text-[#4a5568] leading-relaxed mb-5">
+            Hamsy-G Global Logistics LTD is a freight and forwarding company built to connect Nigerian businesses and individuals with the world. We combine deep regulatory knowledge — from NDLEA compliance to customs documentation — with a personal commitment to your cargo's safety.
+          </p>
+          <p className="text-[#4a5568] leading-relaxed mb-5">
+            From the moment your shipment reaches our warehouse, our team manages packaging, weighing, documentation, and airline handover. At the destination, our broker network ensures swift clearance and delivery — whether to your door or our office.
+          </p>
+          <p className="text-[#4a5568] leading-relaxed mb-10">
+            We believe logistics should be transparent and stress-free. That's why every client receives real-time updates, dedicated support, and clear, upfront pricing.
+          </p>
+          <div className="grid grid-cols-3 gap-6">
+            {[["Air Freight", "✈"], ["Sea Freight", "🚢"], ["Last Mile", "🚚"]].map(([l, ic]) => (
+              <div key={l} className="text-center border border-[#d4cbbf] py-5">
+                <div className="text-3xl mb-2">{ic}</div>
+                <div className="text-xs text-[#4a5568] tracking-wide">{l}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="relative">
+          <img
+            src="https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?w=700&h=800&fit=crop&auto=format"
+            alt="Logistics warehouse operations"
+            className="w-full object-cover"
+          />
+          <div className="absolute bottom-6 left-6 right-6 bg-[#0B1929] p-5">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] text-xl font-bold">✓</div>
+              <div>
+                <div className="text-white text-sm font-semibold">NDLEA & Customs Compliant</div>
+                <div className="text-white/50 text-xs">All shipments fully documented and cleared</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function ContactSection({ onModal }: { onModal: (m: Modal) => void }) {
+  const [sent, setSent] = useState(false);
+  const [form, setForm] = useState({ name: "", email: "", phone: "", service: "International Air Freight", message: "" });
+  const { send, sending, error, honeypot } = useEnquirySubmit("contact");
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (await send(form)) setSent(true);
+  };
+
+  return (
+    <section id="contact" className="py-24 bg-[#F5F0E8]">
+      <div className="max-w-7xl mx-auto px-6 grid lg:grid-cols-2 gap-16">
+        <div>
+          <div className="divider" />
+          <h2 className="serif text-4xl lg:text-5xl text-[#0B1929] mb-6">Get in Touch</h2>
+          <p className="text-[#4a5568] leading-relaxed mb-10">
+            Have a shipment in mind? Need a rate for a specific route? Our team responds within one business day — often faster.
+          </p>
+
+          <div className="space-y-6 mb-10">
+            {[
+              { label: "Email", value: "info@hamsygglobal.com", icon: "✉" },
+              { label: "Phone", value: "+234 800 HAMSY-G", icon: "📞" },
+              { label: "Office", value: "Lagos, Nigeria", icon: "📍" },
+              { label: "Hours", value: "Mon – Sat, 8am – 6pm WAT", icon: "🕐" },
+            ].map((c) => (
+              <div key={c.label} className="flex items-center gap-4">
+                <div className="w-10 h-10 bg-[#0B1929] flex items-center justify-center text-lg">{c.icon}</div>
+                <div>
+                  <div className="text-xs text-[#4a5568] tracking-wide uppercase mb-0.5">{c.label}</div>
+                  <div className="text-[#0B1929] font-medium text-sm">{c.value}</div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Quick actions */}
+          <div className="border-t border-[#d4cbbf] pt-8 space-y-3">
+            <button onClick={() => onModal("invoice")} className="w-full border border-[#0B1929] text-[#0B1929] py-3 text-sm font-medium tracking-wide hover:bg-[#0B1929] hover:text-white transition-colors">
+              Generate Invoice
+            </button>
+            <button onClick={() => onModal("payment")} className="w-full btn-gold py-3 text-sm rounded-sm">
+              Make Payment
+            </button>
+          </div>
+        </div>
+
+        {/* Contact form */}
+        <div className="bg-white border border-[#d4cbbf] p-8">
+          {sent ? (
+            <div className="h-full flex flex-col items-center justify-center text-center py-12">
+              <div className="w-16 h-16 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] text-3xl mb-5">✓</div>
+              <h3 className="serif text-2xl text-[#0B1929] mb-3">Enquiry Received</h3>
+              <p className="text-[#4a5568] text-sm leading-relaxed">
+                Thank you, {form.name}. Our team will contact you at {form.email} within one business day.
+              </p>
+              <button onClick={() => { setSent(false); setForm({ ...form, message: "" }); }} className="mt-6 btn-outline px-6 py-2 text-sm rounded-sm">
+                Send Another
+              </button>
+            </div>
+          ) : (
+            <>
+              <h3 className="serif text-xl text-[#0B1929] mb-6">Send us a Message</h3>
+              <form onSubmit={handleSubmit} className="space-y-4 relative">
+                {honeypot}
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="text-xs text-[#4a5568] tracking-wide uppercase block mb-1.5">Full Name *</label>
+                    <input
+                      required
+                      value={form.name}
+                      onChange={(e) => setForm({ ...form, name: e.target.value })}
+                      className="w-full px-4 py-3 border border-[#d4cbbf] text-sm bg-white rounded-sm"
+                      placeholder="Your name"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-[#4a5568] tracking-wide uppercase block mb-1.5">Phone</label>
+                    <input
+                      value={form.phone}
+                      onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                      className="w-full px-4 py-3 border border-[#d4cbbf] text-sm bg-white rounded-sm"
+                      placeholder="+234 ..."
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="text-xs text-[#4a5568] tracking-wide uppercase block mb-1.5">Email *</label>
+                  <input
+                    required
+                    type="email"
+                    value={form.email}
+                    onChange={(e) => setForm({ ...form, email: e.target.value })}
+                    className="w-full px-4 py-3 border border-[#d4cbbf] text-sm bg-white rounded-sm"
+                    placeholder="your@email.com"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-[#4a5568] tracking-wide uppercase block mb-1.5">Service Interest</label>
+                  <select value={form.service} onChange={(e) => setForm({ ...form, service: e.target.value })} className="w-full px-4 py-3 border border-[#d4cbbf] text-sm bg-white rounded-sm text-[#0B1929]">
+                    <option>International Air Freight</option>
+                    <option>International Sea Freight</option>
+                    <option>Cargo Packaging</option>
+                    <option>Cargo Warehousing</option>
+                    <option>Doorstep Delivery</option>
+                    <option>Office Pick-Up</option>
+                    <option>General Enquiry</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs text-[#4a5568] tracking-wide uppercase block mb-1.5">Message *</label>
+                  <textarea
+                    required
+                    rows={4}
+                    value={form.message}
+                    onChange={(e) => setForm({ ...form, message: e.target.value })}
+                    className="w-full px-4 py-3 border border-[#d4cbbf] text-sm bg-white rounded-sm resize-none"
+                    placeholder="Describe your cargo and shipping requirements..."
+                  />
+                </div>
+                {error && <p className="text-red-500 text-sm">{error}</p>}
+                <button type="submit" disabled={sending} className="w-full btn-gold py-3.5 text-sm rounded-sm disabled:opacity-60">
+                  {sending ? "Sending…" : "Send Enquiry"}
+                </button>
+              </form>
+            </>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function Footer({ onNav, onAdmin }: { onNav: (p: NavPage) => void; onAdmin?: () => void }) {
+  return (
+    <footer className="bg-[#0B1929] pt-16 pb-8">
+      <div className="max-w-7xl mx-auto px-6">
+        <div className="grid md:grid-cols-4 gap-10 pb-12 border-b border-white/10">
+          <div className="md:col-span-2">
+            <div className="flex items-center gap-3 mb-5">
+              <div className="w-10 h-10 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] font-bold text-lg" style={{ clipPath: "polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%)" }}>
+                H
+              </div>
+              <div>
+                <div className="text-white font-semibold text-sm">Hamsy-G Global Logistics LTD</div>
+                <div className="text-[#C9A84C] text-xs tracking-widest uppercase">Freight & Forwarding</div>
+              </div>
+            </div>
+            <p className="text-white/40 text-sm leading-relaxed max-w-xs">
+              Connecting Nigeria to the world through reliable, compliant, and transparent freight solutions.
+            </p>
+          </div>
+          <div>
+            <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-5">Navigation</div>
+            <div className="space-y-2.5">
+              {(["home", "services", "rates", "how", "about", "contact"] as NavPage[]).map((p) => (
+                <button key={p} onClick={() => onNav(p)} className="block text-white/50 text-sm hover:text-white transition-colors capitalize">
+                  {p === "how" ? "How It Works" : p === "rates" ? "Shipping Rates" : p}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div>
+            <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-5">Contact</div>
+            <div className="space-y-2.5 text-white/50 text-sm">
+              <div>info@hamsygglobal.com</div>
+              <div>+234 800 HAMSY-G</div>
+              <div>Lagos, Nigeria</div>
+              <div className="text-[#C9A84C] text-xs mt-4">Mon – Sat: 8am – 6pm WAT</div>
+            </div>
+          </div>
+        </div>
+        <div className="pt-8 flex flex-wrap items-center justify-between gap-4">
+          <p className="text-white/30 text-xs">© 2026 Hamsy-G Global Logistics LTD. All rights reserved.</p>
+          <div className="flex items-center gap-4">
+            <p className="text-white/20 text-xs">Secure payments by Paystack</p>
+            {onAdmin && (
+              <button onClick={onAdmin} className="text-white/10 hover:text-white/30 text-xs transition-colors">
+                Staff
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </footer>
+  );
+}
+
+// ─── Modals ───────────────────────────────────────────────────────────────────
+
+function ModalWrapper({ onClose, children, title, wide = false }: { onClose: () => void; children: React.ReactNode; title: string; wide?: boolean }) {
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [onClose]);
+
+  return (
+    <div className="modal-backdrop fixed inset-0 z-[100] bg-[#0B1929]/80 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
+      <div className={`modal-box bg-white w-full ${wide ? "max-w-3xl" : "max-w-lg"} max-h-[90vh] overflow-y-auto relative`} onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between p-6 border-b border-[#d4cbbf] sticky top-0 bg-white z-10">
+          <h2 className="serif text-xl text-[#0B1929]">{title}</h2>
+          <button onClick={onClose} className="text-[#4a5568] hover:text-[#0B1929] text-2xl leading-none">&times;</button>
+        </div>
+        <div className="p-6">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function TrackModal({ onClose }: { onClose: () => void }) {
+  return (
+    <ModalWrapper onClose={onClose} title="Track Your Shipment">
+      <p className="text-[#4a5568] text-sm mb-6">Enter your shipment reference number to view real-time status.</p>
+      <TrackingForm />
+    </ModalWrapper>
+  );
+}
+
+// Matches a destination country to a row in the public rates table (e.g. "Nigeria → UK").
+const COUNTRY_ALIASES: Record<string, string[]> = {
+  GB: ["uk", "united kingdom", "britain", "england"],
+  US: ["usa", "united states", "america"],
+  AE: ["uae", "united arab emirates", "dubai"],
+};
+function matchRate(rates: ShippingRate[], countryCode: string): ShippingRate | undefined {
+  const names = [countryName(countryCode).toLowerCase(), ...(COUNTRY_ALIASES[countryCode] ?? [])];
+  return rates.find((r) => {
+    const dest = (r.route.split(/→|->|to/i).pop() || r.route).trim().toLowerCase();
+    return names.some((n) => dest === n || dest.includes(n));
+  });
+}
+
+type PackageRow = { id: number; label: string; weight: string; quantity: string; l: string; w: string; h: string };
+const newPackage = (id: number): PackageRow => ({ id, label: "", weight: "", quantity: "1", l: "", w: "", h: "" });
+
+function EnquiryModal({ onClose, prefill }: { onClose: () => void; prefill?: { name: string; email: string; phone: string } }) {
+  const [sent, setSent] = useState(false);
+  const [rates, setRates] = useState<ShippingRate[]>([]);
+  const [form, setForm] = useState({
+    name: prefill?.name ?? "", email: prefill?.email ?? "", phone: prefill?.phone ?? "",
+    originCountry: DEFAULT_ORIGIN_COUNTRY, originCity: "Ikeja",
+    destinationCountry: "GB", destinationCity: "",
+    service: "Air Freight" as "Air Freight" | "Sea Freight",
+    shipDateRaw: "",
+    cargo: "", notes: "",
+  });
+  const [packages, setPackages] = useState<PackageRow[]>([newPackage(1)]);
+  const { send, sending, error, honeypot } = useEnquirySubmit("enquiry");
+
+  const updatePkg = (id: number, patch: Partial<PackageRow>) =>
+    setPackages((list) => list.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  const addPkg = () => setPackages((list) => (list.length >= 20 ? list : [...list, newPackage(Math.max(...list.map((p) => p.id)) + 1)]));
+  const removePkg = (id: number) => setPackages((list) => (list.length > 1 ? list.filter((p) => p.id !== id) : list));
+
+  useEffect(() => { loadRates().then(setRates).catch(() => {}); }, []);
+
+  const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
+  const originCities = getCitiesForCountry(form.originCountry);
+  const destinationCities = getCitiesForCountry(form.destinationCountry);
+
+  // Same pricing rules as the staff Register Shipment form, summed across all packages
+  const divisor = form.service === "Air Freight" ? 5000 : 1000;
+  const pkgCalc = packages.map((p) => {
+    const weight = parseFloat(p.weight) || 0;
+    const qty = Math.max(1, parseInt(p.quantity) || 1);
+    const l = parseFloat(p.l) || 0, w = parseFloat(p.w) || 0, h = parseFloat(p.h) || 0;
+    return { ...p, weightNum: weight, qty, l, w, h, actualKg: weight * qty, volKg: ((l * w * h) / divisor) * qty };
+  });
+  const totalPieces = pkgCalc.reduce((n, p) => n + p.qty, 0);
+  const actualKg = pkgCalc.reduce((n, p) => n + p.actualKg, 0);
+  const volKg = pkgCalc.reduce((n, p) => n + p.volKg, 0);
+  const chargeableKg = Math.max(actualKg, volKg);
+  const rate = form.originCountry === "NG" ? matchRate(rates, form.destinationCountry) : undefined;
+  const perKg = rate ? (form.service === "Air Freight" ? rate.air : rate.sea) : 0;
+  const belowMin = rate ? chargeableKg > 0 && chargeableKg < rate.minKg : false;
+  const subtotal = Math.max(chargeableKg, rate?.minKg ?? 0) * perKg;
+  const vat = subtotal * 0.075;
+  const total = subtotal + vat;
+  const hasEstimate = rate && chargeableKg > 0;
+
+  const shipDate = form.shipDateRaw
+    ? new Date(form.shipDateRaw + "T00:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
+    : "";
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ok = await send({
+      name: form.name,
+      email: form.email,
+      phone: form.phone,
+      service: form.service,
+      origin: `${form.originCity}, ${countryName(form.originCountry)}`,
+      destination: `${form.destinationCity}, ${countryName(form.destinationCountry)}`,
+      shipDate,
+      packages: pkgCalc
+        .map((p, i) =>
+          `${i + 1}. ${p.label || "Package"} — ${p.qty} × ${p.weightNum} kg` +
+          (p.l && p.w && p.h ? `, ${p.l} × ${p.w} × ${p.h} cm` : ", no dimensions given")
+        )
+        .join("\n"),
+      totals: `${packages.length} package type${packages.length > 1 ? "s" : ""}, ${totalPieces} piece${totalPieces > 1 ? "s" : ""} · actual ${actualKg.toFixed(2)} kg · volumetric ${volKg.toFixed(2)} kg`,
+      chargeableWeight: chargeableKg ? `${chargeableKg.toFixed(2)} kg` : "",
+      estimate: hasEstimate ? `${naira(total)} (${rate!.route}, ₦${perKg.toLocaleString("en-NG")}/kg incl. 7.5% VAT)` : "",
+      cargo: form.cargo,
+      notes: form.notes,
+      // Structured copy for the staff Enquiries tab
+      packageList: pkgCalc.map((p) => ({ label: p.label.trim(), weight: p.weightNum, quantity: p.qty, dimensions: { l: p.l, w: p.w, h: p.h } })),
+    });
+    if (ok) setSent(true);
+  };
+
+  if (sent) return (
+    <ModalWrapper onClose={onClose} title="Enquiry Submitted">
+      <div className="text-center py-8">
+        <div className="w-16 h-16 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] text-3xl mx-auto mb-5">✓</div>
+        <h3 className="serif text-xl text-[#0B1929] mb-2">Thank you, {form.name}!</h3>
+        <p className="text-[#4a5568] text-sm">We'll review your enquiry and send a confirmed quote to {form.email} within 24 hours.</p>
+      </div>
+    </ModalWrapper>
+  );
+
+  const input = "w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm";
+  const label = "text-xs text-[#4a5568] uppercase tracking-wide block mb-1";
+  const section = "text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3";
+
+  const citySelect = (cities: string[] | null, value: string, onChange: (v: string) => void) =>
+    cities ? (
+      <select required value={value} onChange={(e) => onChange(e.target.value)} className={`${input} bg-white`}>
+        <option value="" disabled>Select city</option>
+        {cities.map((c) => <option key={c} value={c}>{c}</option>)}
+      </select>
+    ) : (
+      <input required value={value} onChange={(e) => onChange(e.target.value)} className={input} placeholder="Enter city" />
+    );
+
+  return (
+    <ModalWrapper onClose={onClose} title="Shipping Enquiry" wide>
+      <form onSubmit={handleSubmit} className="space-y-6 relative">
+        {honeypot}
+
+        {/* Your details */}
+        <div>
+          <div className={section}>Your Details</div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className={label}>Full Name *</label>
+              <input required value={form.name} onChange={(e) => set({ name: e.target.value })} className={input} placeholder="Full name" />
+            </div>
+            <div>
+              <label className={label}>Email *</label>
+              <input required type="email" value={form.email} onChange={(e) => set({ email: e.target.value })} className={input} placeholder="email@example.com" />
+            </div>
+            <div>
+              <label className={label}>Phone *</label>
+              <input required value={form.phone} onChange={(e) => set({ phone: e.target.value })} className={input} placeholder="+234 ..." />
+            </div>
+          </div>
+        </div>
+
+        {/* Route */}
+        <div>
+          <div className={section}>Shipment Route</div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+            <div>
+              <label className={label}>Origin Country *</label>
+              <select value={form.originCountry} onChange={(e) => set({ originCountry: e.target.value, originCity: "" })} className={`${input} bg-white`}>
+                {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className={label}>Origin City *</label>
+              {citySelect(originCities, form.originCity, (v) => set({ originCity: v }))}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+            <div>
+              <label className={label}>Destination Country *</label>
+              <select value={form.destinationCountry} onChange={(e) => set({ destinationCountry: e.target.value, destinationCity: "" })} className={`${input} bg-white`}>
+                {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{c.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className={label}>Destination City *</label>
+              {citySelect(destinationCities, form.destinationCity, (v) => set({ destinationCity: v }))}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className={label}>Service *</label>
+              <select value={form.service} onChange={(e) => set({ service: e.target.value as "Air Freight" | "Sea Freight" })} className={`${input} bg-white`}>
+                <option>Air Freight</option>
+                <option>Sea Freight</option>
+              </select>
+            </div>
+            <div>
+              <label className={label}>Preferred Shipping Date</label>
+              <input type="date" value={form.shipDateRaw} min={new Date().toISOString().split("T")[0]} onChange={(e) => set({ shipDateRaw: e.target.value })} className={`${input} bg-white`} />
+            </div>
+          </div>
+        </div>
+
+        {/* Cargo */}
+        <div>
+          <div className={section}>Packages / Parcels</div>
+          <div className="space-y-3 mb-3">
+            {packages.map((p, i) => (
+              <div key={p.id} className="border border-[#d4cbbf] bg-[#F5F0E8]/50 p-3">
+                <div className="flex items-center justify-between gap-3 mb-2">
+                  <div className="flex items-center gap-2 flex-1 min-w-0">
+                    <span className="mono text-xs text-[#C9A84C] font-bold flex-shrink-0">#{i + 1}</span>
+                    <input
+                      value={p.label}
+                      onChange={(e) => updatePkg(p.id, { label: e.target.value })}
+                      className="flex-1 min-w-0 px-2 py-1 border border-transparent hover:border-[#d4cbbf] focus:border-[#d4cbbf] bg-transparent text-sm text-[#0B1929]"
+                      placeholder="Package name (optional, e.g. Carton, Suitcase)"
+                      aria-label={`Package ${i + 1} name`}
+                    />
+                  </div>
+                  {packages.length > 1 && (
+                    <button type="button" onClick={() => removePkg(p.id)} className="text-xs text-red-500 hover:underline flex-shrink-0">
+                      Remove
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <div>
+                    <label className={label}>Weight per item (kg) *</label>
+                    <input required type="number" min="0.1" step="0.01" value={p.weight} onChange={(e) => updatePkg(p.id, { weight: e.target.value })} className={`${input} bg-white`} placeholder="0.00" />
+                  </div>
+                  <div>
+                    <label className={label}>Quantity (pcs) *</label>
+                    <input required type="number" min="1" value={p.quantity} onChange={(e) => updatePkg(p.id, { quantity: e.target.value })} className={`${input} bg-white`} />
+                  </div>
+                  <div className="col-span-2">
+                    <label className={label}>Dimensions — L × W × H (cm)</label>
+                    <div className="flex gap-2">
+                      {(["l", "w", "h"] as const).map((k) => (
+                        <input key={k} type="number" min="0" step="0.1" value={p[k]} onChange={(e) => updatePkg(p.id, { [k]: e.target.value })} className={`${input} bg-white`} placeholder={k.toUpperCase()} aria-label={`Package ${i + 1} ${k.toUpperCase()}`} />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <button type="button" onClick={addPkg} disabled={packages.length >= 20} className="disabled:opacity-40 text-sm px-4 py-2 border border-dashed border-[#C9A84C] text-[#0B1929] hover:bg-[#C9A84C]/10">
+                + Add another package
+              </button>
+              <span className="text-xs text-[#4a5568] mono">
+                {packages.length} type{packages.length > 1 ? "s" : ""} · {totalPieces} piece{totalPieces > 1 ? "s" : ""} · {actualKg.toFixed(2)} kg
+              </span>
+            </div>
+          </div>
+          <div className="mb-3">
+            <label className={label}>Cargo Description *</label>
+            <textarea required rows={3} value={form.cargo} onChange={(e) => set({ cargo: e.target.value })} className={`${input} resize-none`} placeholder="Contents, packaging type, any fragile or hazardous items..." />
+          </div>
+          <div>
+            <label className={label}>Additional Notes</label>
+            <textarea rows={2} value={form.notes} onChange={(e) => set({ notes: e.target.value })} className={`${input} resize-none`} placeholder="Doorstep delivery or office pick-up, special handling, etc." />
+          </div>
+        </div>
+
+        {/* Live estimate */}
+        <div className="bg-[#0B1929] p-5">
+          <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-4">Price Estimate (live)</div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
+            {[
+              ["Total Actual Weight", `${actualKg.toFixed(2)} kg`],
+              ["Total Volumetric", `${volKg.toFixed(2)} kg`],
+              ["Chargeable Weight", `${chargeableKg.toFixed(2)} kg`],
+              ["Rate per kg", rate ? naira(perKg) : "—"],
+            ].map(([l, v]) => (
+              <div key={l}>
+                <div className="text-white/40 text-xs mb-1">{l}</div>
+                <div className="text-white mono font-medium text-sm">{v}</div>
+              </div>
+            ))}
+          </div>
+          {hasEstimate ? (
+            <div className="border-t border-white/10 pt-4 space-y-1.5">
+              <div className="flex justify-between text-sm"><span className="text-white/50">Freight Subtotal</span><span className="text-white mono">{naira(subtotal)}</span></div>
+              <div className="flex justify-between text-sm"><span className="text-white/50">VAT (7.5%)</span><span className="text-white mono">{naira(vat)}</span></div>
+              <div className="flex justify-between text-base font-bold pt-2 border-t border-white/10">
+                <span className="text-white">Estimated Total</span>
+                <span className="text-[#C9A84C] mono text-lg">{naira(total)}</span>
+              </div>
+              {belowMin && <p className="text-[#C9A84C]/70 text-xs pt-1">Minimum charge of {rate!.minKg}kg applies on this route.</p>}
+              {volKg > actualKg && <p className="text-[#C9A84C]/70 text-xs">⚠ Volumetric weight exceeds actual weight — price is based on dimensions.</p>}
+            </div>
+          ) : (
+            <p className="text-white/40 text-xs border-t border-white/10 pt-4">
+              {!rate
+                ? "We don't have a listed rate for this route yet — submit your enquiry and we'll send you a custom quote."
+                : "Enter package weights to see an estimate."}
+            </p>
+          )}
+          <p className="text-white/30 text-[11px] mt-3">Indicative only. Excludes duties, taxes, destination charges and packaging. Your confirmed quote will follow by email.</p>
+        </div>
+
+        {error && <p className="text-red-500 text-sm">{error}</p>}
+        <button type="submit" disabled={sending} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">{sending ? "Sending…" : "Submit Enquiry"}</button>
+      </form>
+    </ModalWrapper>
+  );
+}
+
+function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
+  onClose: () => void;
+  mode?: "invoice" | "pay";
+  onPaid?: (reference: string) => void;
+  /** Opened from the client portal: skip the look-up step. */
+  preset?: { shipment: Shipment; email: string; showInvoice?: boolean };
+}) {
+  const [refInput, setRefInput] = useState(preset?.shipment.ref ?? "");
+  const [emailInput, setEmailInput] = useState(preset?.email ?? "");
+  const [shipment, setShipment] = useState<Shipment | null>(preset?.shipment ?? null);
+  const [notFound, setNotFound] = useState(false);
+  const [lookupError, setLookupError] = useState("");
+  const [looking, setLooking] = useState(false);
+  const [extras, setExtras] = useState<InvoiceExtra[]>([]);
+  const [generated, setGenerated] = useState(!!preset?.showInvoice);
+  const [paying, setPaying] = useState(false);
+  const [payErr, setPayErr] = useState("");
+
+  // Fixed once per modal so the number doesn't change on every re-render
+  const [invNum] = useState(() => `HGG-INV-${Date.now().toString().slice(-6)}`);
+  const today = new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+
+  const canLookup = refInput.trim() !== "" && emailInput.trim() !== "" && !looking;
+
+  const handleLookup = async () => {
+    if (!canLookup) return;
+    setNotFound(false);
+    setLookupError("");
+    setShipment(null);
+    setLooking(true);
+    try {
+      const s = await lookupInvoice(refInput, emailInput);
+      if (s) { setShipment(s); setExtras([]); }
+      else setNotFound(true);
+    } catch (e) {
+      setLookupError(e instanceof Error ? e.message : "Something went wrong. Please try again.");
+    } finally {
+      setLooking(false);
+    }
+  };
+
+  const paid = shipment?.payment?.status === "paid" ? shipment.payment : null;
+  const hasPrice = !!shipment && shipment.estimatedPrice > 0;
+
+  const toggleExtra = (v: InvoiceExtra) => {
+    if (paid) return; // locked once paid
+    setExtras((prev) => prev.includes(v) ? prev.filter((e) => e !== v) : [...prev, v]);
+  };
+
+  const payNow = async () => {
+    if (!shipment || paid || paying) return;
+    setPaying(true);
+    setPayErr("");
+    try {
+      // Send the customer to Paystack's secure payment page (card / transfer / USSD).
+      // Paystack sends them back to this site with ?reference=…, where PaymentResultModal confirms it.
+      const start = await startPayment(shipment.ref, emailInput, extras);
+      if (preset) { try { sessionStorage.setItem("hgg_return_portal", "1"); } catch { /* ignore */ } }
+      window.location.assign(start.authorizationUrl);
+    } catch (e) {
+      setPayErr(e instanceof Error ? e.message : "We couldn't start the payment. Please try again.");
+      setPaying(false);
+    }
+  };
+
+  // Pricing derived from the shipment's stored estimate price breakdown
+  const shipmentPackages = shipment ? getPackages(shipment) : [];
+  const totals = shipment ? packageTotals(shipmentPackages, shipment.service) : null;
+  const chargeableKg = totals ? totals.chargeableKg : 0;
+
+  const perKg = shipment && shipment.estimatedPrice > 0 && chargeableKg > 0
+    ? parseFloat(((shipment.estimatedPrice / 1.075) / chargeableKg).toFixed(4))
+    : 0;
+
+  // Same maths the server uses to decide the amount charged
+  const effectiveExtras: InvoiceExtra[] = paid ? paid.extras : extras;
+  const inv = invoiceTotals(shipment?.estimatedPrice || 0, effectiveExtras);
+  const freightSubtotal = inv.freight;
+  const packaging = inv.packaging;
+  const insurance = inv.insurance;
+  const vat = inv.vat;
+  const total = paid ? paid.amount : inv.total;
+
+  const lineItems: [string, number][] = shipment
+    ? [
+        [`${shipment.service} — ${chargeableKg.toFixed(2)}kg × ₦${perKg.toLocaleString("en-NG", { maximumFractionDigits: 2 })}/kg`, freightSubtotal],
+        ...(packaging > 0 ? [["Professional Packaging", packaging] as [string, number]] : []),
+        ...(insurance > 0 ? [["Cargo Insurance (2%)", insurance] as [string, number]] : []),
+        ["VAT (7.5%)", vat],
+      ]
+    : [];
+
+  if (generated && shipment) return (
+    <ModalWrapper onClose={onClose} title="Invoice">
+      <div className="border border-[#d4cbbf] p-6 mb-5">
+        {/* Header */}
+        <div className="flex items-start justify-between mb-6 pb-5 border-b border-[#d4cbbf]">
+          <div>
+            <div className="serif text-lg text-[#0B1929] font-bold mb-0.5">Hamsy-G Global Logistics LTD</div>
+            <div className="text-[#4a5568] text-xs">Lagos, Nigeria</div>
+            <div className="text-[#4a5568] text-xs">info@hamsygglobal.com</div>
+          </div>
+          <div className="text-right">
+            <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium">Tax Invoice</div>
+            <div className="mono text-sm font-bold text-[#0B1929]">{invNum}</div>
+            <div className="text-[#4a5568] text-xs">Date: {today}</div>
+            {shipment.eta && <div className="text-[#4a5568] text-xs">ETA: {shipment.eta}</div>}
+          </div>
+        </div>
+
+        {/* Bill-to & shipment info */}
+        <div className="grid grid-cols-2 gap-5 mb-6">
+          <div>
+            <div className="text-xs text-[#4a5568] uppercase tracking-wide mb-1.5">Billed To</div>
+            <div className="text-[#0B1929] font-semibold text-sm">{shipment.clientName}</div>
+            {shipment.clientEmail && <div className="text-[#4a5568] text-xs">{shipment.clientEmail}</div>}
+            {shipment.clientPhone && <div className="text-[#4a5568] text-xs">{shipment.clientPhone}</div>}
+          </div>
+          <div>
+            <div className="text-xs text-[#4a5568] uppercase tracking-wide mb-1.5">Shipment Details</div>
+            <div className="mono text-[#C9A84C] text-sm font-bold">{shipment.ref}</div>
+            <div className="text-[#4a5568] text-xs">{shipment.origin} → {shipment.destination}</div>
+            <div className="text-[#4a5568] text-xs">{shipment.service}</div>
+            {shipmentPackages.map((p, i) => (
+              <div key={i} className="text-[#4a5568] text-xs mono">{describePackage(p, i)}</div>
+            ))}
+            {totals && shipmentPackages.length > 1 && (
+              <div className="text-[#4a5568] text-xs">{totals.pieces} pcs · {totals.actualKg.toFixed(2)}kg total</div>
+            )}
+          </div>
+        </div>
+
+        {/* Cargo description */}
+        {shipment.cargoDesc && (
+          <div className="mb-5 bg-[#F5F0E8] px-4 py-3">
+            <div className="text-xs text-[#4a5568] uppercase tracking-wide mb-1">Cargo Description</div>
+            <div className="text-[#0B1929] text-sm">{shipment.cargoDesc}</div>
+          </div>
+        )}
+
+        {/* Line items */}
+        <table className="w-full text-sm mb-4">
+          <thead>
+            <tr className="border-b border-[#d4cbbf]">
+              <th className="text-left text-[#4a5568] text-xs tracking-wide pb-2 font-medium">Description</th>
+              <th className="text-right text-[#4a5568] text-xs tracking-wide pb-2 font-medium">Amount (₦)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lineItems.map(([l, v]) => (
+              <tr key={l} className="border-b border-[#d4cbbf]/40">
+                <td className="py-2.5 text-[#4a5568]">{l}</td>
+                <td className="py-2.5 text-right mono text-[#0B1929]">{naira(v)}</td>
+              </tr>
+            ))}
+            <tr>
+              <td className="pt-4 font-bold text-[#0B1929] text-base">{paid ? "Total Paid" : "Total Due"}</td>
+              <td className="pt-4 text-right mono font-bold text-[#C9A84C] text-lg">{naira(total)}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        {/* Footer bar */}
+        <div className="bg-[#0B1929] px-4 py-3 flex items-center justify-between mt-2">
+          <span className="text-white/60 text-xs">
+            {paid
+              ? `Paid ${new Date(paid.paidAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}${paid.method === "paystack" ? ` · Ref ${paid.reference}` : ""}`
+              : "Payment due within 7 days of invoice date"}
+          </span>
+          <span className={`text-xs font-semibold tracking-wide ${paid ? "text-green-400" : "text-[#C9A84C]"}`}>{paid ? "PAID" : "UNPAID"}</span>
+        </div>
+      </div>
+      {payErr && <p className="text-red-500 text-xs mb-3">{payErr}</p>}
+      <div className="flex gap-3">
+        <button onClick={() => window.print()} className="flex-1 border border-[#0B1929] text-[#0B1929] py-2.5 text-sm font-medium hover:bg-[#0B1929] hover:text-white transition-colors">
+          Print / Save PDF
+        </button>
+        {!paid && hasPrice ? (
+          <button onClick={payNow} disabled={paying} className="flex-1 btn-gold py-2.5 text-sm rounded-sm disabled:opacity-60">
+            {paying ? "Redirecting…" : `Pay ${naira(total)}`}
+          </button>
+        ) : (
+          <button onClick={onClose} className="flex-1 btn-gold py-2.5 text-sm rounded-sm">Done</button>
+        )}
+      </div>
+    </ModalWrapper>
+  );
+
+  return (
+    <ModalWrapper onClose={onClose} title={mode === "pay" ? "Pay Your Invoice" : "Generate Invoice"}>
+      {/* Step 1 — look up reference (skipped when opened from the client portal) */}
+      <div className={preset ? "hidden" : "mb-5"}>
+        <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1.5">
+          Shipment Reference Number *
+        </label>
+        <input
+          value={refInput}
+          onChange={(e) => { setRefInput(e.target.value); setNotFound(false); }}
+          onKeyDown={(e) => e.key === "Enter" && handleLookup()}
+          className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm mono mb-3"
+          placeholder="e.g. HGG-2026-AB12CD"
+        />
+        <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1.5">
+          Email Used When Booking *
+        </label>
+        <div className="flex gap-2">
+          <input
+            type="email"
+            value={emailInput}
+            onChange={(e) => { setEmailInput(e.target.value); setNotFound(false); }}
+            onKeyDown={(e) => e.key === "Enter" && handleLookup()}
+            className="flex-1 px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm"
+            placeholder="email@example.com"
+          />
+          <button
+            onClick={handleLookup}
+            disabled={!canLookup}
+            className="btn-gold px-5 py-2.5 text-sm rounded-sm disabled:opacity-50"
+          >
+            {looking ? "..." : "Look Up"}
+          </button>
+        </div>
+        {notFound && (
+          <p className="text-red-500 text-xs mt-2">
+            We couldn't find a shipment with that reference and email. Check both and try again, or contact our office.
+          </p>
+        )}
+        {lookupError && <p className="text-red-500 text-xs mt-2">{lookupError}</p>}
+      </div>
+
+      {/* Step 2 — shipment found, show summary + add-ons */}
+      {shipment && (
+        <>
+          {/* Shipment confirmation card */}
+          <div className="bg-[#F5F0E8] border border-[#d4cbbf] p-4 mb-5">
+            <div className="flex items-start justify-between mb-3">
+              <div>
+                <div className="mono text-[#C9A84C] text-sm font-bold">{shipment.ref}</div>
+                <div className="text-[#0B1929] font-semibold text-sm mt-0.5">{shipment.clientName}</div>
+                {shipment.clientEmail && <div className="text-[#4a5568] text-xs">{shipment.clientEmail}</div>}
+              </div>
+              <span className="text-xs bg-white border border-[#d4cbbf] px-2 py-1 text-[#4a5568]">{shipment.status}</span>
+            </div>
+            <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+              <div><span className="text-[#4a5568]">Route: </span><span className="text-[#0B1929]">{shipment.origin} → {shipment.destination}</span></div>
+              <div><span className="text-[#4a5568]">Service: </span><span className="text-[#0B1929]">{shipment.service}</span></div>
+              <div><span className="text-[#4a5568]">Packages: </span><span className="mono text-[#0B1929]">{shipmentPackages.length} ({totals?.pieces} pcs)</span></div>
+              <div><span className="text-[#4a5568]">Total weight: </span><span className="mono text-[#0B1929]">{totals?.actualKg.toFixed(2)}kg</span></div>
+              {shipment.eta && <div><span className="text-[#4a5568]">ETA: </span><span className="text-[#0B1929]">{shipment.eta}</span></div>}
+              <div><span className="text-[#4a5568]">Chargeable kg: </span><span className="mono text-[#0B1929]">{chargeableKg.toFixed(2)}kg</span></div>
+            </div>
+          </div>
+
+          {/* Add-ons */}
+          <div className="mb-5">
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-2">{paid ? "Add-Ons Paid For" : "Optional Add-Ons"}</label>
+            <div className="flex flex-col gap-2">
+              {([
+                ["packaging", "Professional Packaging", `${naira(PACKAGING_FEE)} flat`],
+                ["insurance", "Cargo Insurance", "2% of freight"],
+              ] as [InvoiceExtra, string, string][]).filter(([v]) => !paid || paid.extras.includes(v)).map(([v, l, sub]) => (
+                <label key={v} className={`flex items-center justify-between gap-3 border px-4 py-3 ${paid ? "cursor-default" : "cursor-pointer"} transition-colors ${effectiveExtras.includes(v) ? "border-[#C9A84C] bg-[#C9A84C]/5" : "border-[#d4cbbf] hover:border-[#C9A84C]/50"}`}>
+                  <div className="flex items-center gap-3">
+                    <div className={`w-4 h-4 flex-shrink-0 border flex items-center justify-center ${effectiveExtras.includes(v) ? "bg-[#C9A84C] border-[#C9A84C]" : "border-[#d4cbbf]"}`}>
+                      {effectiveExtras.includes(v) && <span className="text-[#0B1929] text-[10px] font-bold">✓</span>}
+                    </div>
+                    <span className="text-[#0B1929] text-sm font-medium">{l}</span>
+                  </div>
+                  <span className="text-[#4a5568] text-xs mono">{sub}</span>
+                  <input type="checkbox" className="hidden" checked={effectiveExtras.includes(v)} disabled={!!paid} onChange={() => toggleExtra(v)} />
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {/* Live price breakdown */}
+          <div className="bg-[#0B1929] p-4 mb-5">
+            <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3">Invoice Breakdown</div>
+            <div className="space-y-1.5 text-sm">
+              {lineItems.map(([l, v]) => (
+                <div key={l} className="flex justify-between">
+                  <span className="text-white/60">{l}</span>
+                  <span className="mono text-white">{naira(v)}</span>
+                </div>
+              ))}
+              <div className="flex justify-between font-bold pt-2 border-t border-white/10">
+                <span className="text-white">{paid ? "Total Paid" : "Total Due"}</span>
+                <span className="mono text-[#C9A84C] text-base">{naira(total)}</span>
+              </div>
+            </div>
+          </div>
+
+          {paid && (
+            <div className="bg-green-50 border border-green-200 text-green-800 text-sm px-4 py-3 mb-4">
+              ✓ Paid on {new Date(paid.paidAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}. Thank you!
+            </div>
+          )}
+          {!hasPrice && (
+            <div className="bg-amber-50 border border-amber-200 text-amber-800 text-sm px-4 py-3 mb-4">
+              This shipment doesn't have a price yet. Please contact our office for your invoice.
+            </div>
+          )}
+          {payErr && <p className="text-red-500 text-xs mb-3">{payErr}</p>}
+
+          {mode === "pay" && !paid && hasPrice ? (
+            <div className="space-y-2">
+              <button onClick={payNow} disabled={paying} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">
+                {paying ? "Redirecting to Paystack…" : `Pay ${naira(total)} securely`}
+              </button>
+              <button onClick={() => setGenerated(true)} className="w-full border border-[#0B1929] text-[#0B1929] py-2.5 text-sm font-medium">View Invoice</button>
+              <p className="text-[11px] text-[#4a5568] text-center">You'll be taken to Paystack's secure page to pay by card, bank transfer or USSD, then brought back here.</p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <button onClick={() => setGenerated(true)} className="w-full btn-gold py-3 text-sm rounded-sm">
+                {paid ? "View Receipt / Invoice" : "Generate Invoice"}
+              </button>
+              {!paid && hasPrice && (
+                <button onClick={payNow} disabled={paying} className="w-full border border-[#0B1929] text-[#0B1929] py-2.5 text-sm font-medium disabled:opacity-60">
+                  {paying ? "Redirecting to Paystack…" : `Pay ${naira(total)} Online`}
+                </button>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {!shipment && !notFound && (
+        <p className="text-[#4a5568] text-xs text-center mt-2">
+          Enter your shipment reference and the email address you gave when booking.
+        </p>
+      )}
+    </ModalWrapper>
+  );
+}
+
+function PaymentModal({ onClose, onPaid, preset }: { onClose: () => void; onPaid: (reference: string) => void; preset?: { shipment: Shipment; email: string } }) {
+  return <InvoiceModal onClose={onClose} mode="pay" onPaid={onPaid} preset={preset} />;
+}
+
+/** Shown when the customer comes back from Paystack (?reference=…). Confirms the payment with our server. */
+function PaymentResultModal({ reference, cancelled = false, onClose }: { reference: string; cancelled?: boolean; onClose: () => void }) {
+  const [result, setResult] = useState<PaymentResult | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    let tries = 0;
+    const check = () =>
+      verifyPayment(reference)
+        .then((r) => {
+          if (cancelled) return;
+          // Paystack can take a few seconds to settle — retry briefly while still pending
+          if (r.status === "pending" && !cancelled && tries++ < 4) setTimeout(check, 2500);
+          else setResult(r);
+        })
+        .catch((e) => !cancelled && setError(e instanceof Error ? e.message : "We couldn't confirm the payment."));
+    check();
+    return () => { cancelled = true; };
+  }, [reference, cancelled]);
+
+  const ok = result?.status === "paid";
+  return (
+    <ModalWrapper onClose={onClose} title={ok ? "Payment Successful" : cancelled ? "Payment Cancelled" : "Payment Status"}>
+      <div className="text-center py-6">
+        {!result && !error && <p className="text-[#4a5568] text-sm">Confirming your payment…</p>}
+        {error && <p className="text-red-600 text-sm">{error}</p>}
+        {result && (
+          <>
+            <div className={`w-16 h-16 flex items-center justify-center text-3xl mx-auto mb-5 rounded-full ${ok ? "bg-green-500 text-white" : "bg-amber-100 text-amber-700"}`}>
+              {ok ? "✓" : "!"}
+            </div>
+            <h3 className="serif text-xl text-[#0B1929] mb-2">
+              {ok ? "Thank you — payment received" : cancelled ? "Payment cancelled" : result.status === "pending" ? "Payment still processing" : "Payment not completed"}
+            </h3>
+            <p className="text-[#4a5568] text-sm mb-5">
+              {ok
+                ? "Your shipment has been marked as paid. Paystack has emailed you a receipt."
+                : cancelled
+                ? "You cancelled on Paystack's page, so no money was taken. You can pay any time from Make Payment."
+                : result.status === "pending"
+                ? "This can take a few minutes. Check your invoice again shortly — you won't be charged twice."
+                : "No money was taken. You can try again from Make Payment, or contact our office."}
+            </p>
+            <div className="bg-[#F5F0E8] p-4 border border-[#d4cbbf] text-left text-sm space-y-1">
+              <div className="flex justify-between"><span className="text-[#4a5568]">Shipment</span><span className="mono text-[#0B1929]">{result.shipmentRef}</span></div>
+              <div className="flex justify-between"><span className="text-[#4a5568]">Amount</span><span className="mono text-[#C9A84C] font-semibold">{naira(result.amount)}</span></div>
+              <div className="flex justify-between"><span className="text-[#4a5568]">Payment ref</span><span className="mono text-[#0B1929] text-xs">{result.reference}</span></div>
+              {result.channel && <div className="flex justify-between"><span className="text-[#4a5568]">Method</span><span className="text-[#0B1929] capitalize">{result.channel.replace(/_/g, " ")}</span></div>}
+            </div>
+          </>
+        )}
+        <button onClick={onClose} className="mt-6 btn-gold px-8 py-2.5 text-sm rounded-sm">Close</button>
+      </div>
+    </ModalWrapper>
+  );
+}
+
+function RateRequestModal({ onClose }: { onClose: () => void }) {
+  const [sent, setSent] = useState(false);
+  const [form, setForm] = useState({ name: "", email: "", route: "", weight: "", cargo: "", service: "Air Freight" });
+  const { send, sending, error, honeypot } = useEnquirySubmit("quote");
+
+  return (
+    <ModalWrapper onClose={onClose} title="Request Custom Quote">
+      {sent ? (
+        <div className="text-center py-8">
+          <div className="w-14 h-14 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] text-2xl mx-auto mb-4">✓</div>
+          <h3 className="serif text-xl text-[#0B1929] mb-2">Quote Request Sent</h3>
+          <p className="text-[#4a5568] text-sm">We'll send a personalised quote to {form.email} within 4 business hours.</p>
+        </div>
+      ) : (
+        <form onSubmit={async (e) => { e.preventDefault(); if (await send(form)) setSent(true); }} className="space-y-4 relative">
+          {honeypot}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Name *</label>
+              <input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" />
+            </div>
+            <div>
+              <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Email *</label>
+              <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" />
+            </div>
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Route (Origin → Destination) *</label>
+            <input required value={form.route} onChange={(e) => setForm({ ...form, route: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="e.g. Lagos → Toronto" />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Service</label>
+              <select value={form.service} onChange={(e) => setForm({ ...form, service: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white">
+                <option>Air Freight</option><option>Sea Freight</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Weight (kg)</label>
+              <input type="number" value={form.weight} onChange={(e) => setForm({ ...form, weight: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="0" />
+            </div>
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Cargo Description</label>
+            <textarea rows={3} value={form.cargo} onChange={(e) => setForm({ ...form, cargo: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm resize-none" placeholder="Type, dimensions, special requirements..." />
+          </div>
+          {error && <p className="text-red-500 text-sm">{error}</p>}
+          <button type="submit" disabled={sending} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">{sending ? "Sending…" : "Request Quote"}</button>
+        </form>
+      )}
+    </ModalWrapper>
+  );
+}
+
+// ─── Chat Assistant ───────────────────────────────────────────────────────────
+
+const CHAT_WELCOME = "Hi! 👋 I'm the Hamsy-G assistant. I can check shipping rates, estimate a price, track a shipment, or explain how our service works. How can I help?";
+const CHAT_SUGGESTIONS = [
+  "How much to send 20kg to London by air?",
+  "Track my shipment",
+  "What items can't I ship?",
+  "How does the process work?",
+];
+
+/** Renders **bold** and line breaks from the assistant's plain-text replies. */
+function ChatText({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
+        part.startsWith("**") && part.endsWith("**") ? <strong key={i}>{part.slice(2, -2)}</strong> : <span key={i}>{part}</span>
+      )}
+    </>
+  );
+}
+
+function ChatWidget({ onEnquiry }: { onEnquiry: () => void }) {
+  const [open, setOpen] = useState(false);
+  // The client portal's Help tab opens the chat via this event
+  useEffect(() => {
+    const h = () => setOpen(true);
+    window.addEventListener("hgg-open-chat", h);
+    return () => window.removeEventListener("hgg-open-chat", h);
+  }, []);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [thinking, setThinking] = useState(false);
+  const [error, setError] = useState("");
+  const listRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: listRef.current.scrollHeight, behavior: "smooth" });
+  }, [messages, thinking, open]);
+  useEffect(() => { if (open) inputRef.current?.focus(); }, [open]);
+
+  const ask = async (text: string) => {
+    const q = text.trim();
+    if (!q || thinking) return;
+    const next: ChatMessage[] = [...messages, { role: "user", content: q.slice(0, 1500) }];
+    setMessages(next);
+    setInput("");
+    setError("");
+    setThinking(true);
+    try {
+      const reply = await sendChat(next);
+      setMessages((m) => [...m, { role: "assistant", content: reply }]);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Sorry, something went wrong. Please try again.");
+    } finally {
+      setThinking(false);
+    }
+  };
+
+  return (
+    <>
+      {/* Launcher */}
+      <button
+        onClick={() => setOpen((o) => !o)}
+        aria-label={open ? "Close chat assistant" : "Open chat assistant"}
+        className="fixed bottom-6 right-6 z-50 w-14 h-14 rounded-full bg-[#0B1929] text-[#C9A84C] shadow-2xl border-2 border-[#C9A84C] flex items-center justify-center text-2xl hover:scale-105 transition-transform"
+      >
+        {open ? "×" : "💬"}
+      </button>
+
+      {open && (
+        <div
+          role="dialog"
+          aria-label="Hamsy-G chat assistant"
+          className="fixed z-50 bottom-24 right-4 left-4 sm:left-auto sm:right-6 sm:w-[380px] h-[min(560px,calc(100vh-8rem))] bg-white shadow-2xl border border-[#d4cbbf] flex flex-col"
+        >
+          {/* Header */}
+          <div className="bg-[#0B1929] px-4 py-3 flex items-center gap-3">
+            <div className="w-9 h-9 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] font-bold text-sm flex-shrink-0" style={{ clipPath: "polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%)" }}>H</div>
+            <div className="flex-1 min-w-0">
+              <div className="text-white text-sm font-semibold">Hamsy-G Assistant</div>
+              <div className="text-white/50 text-[11px]">AI assistant · answers may need confirming</div>
+            </div>
+            <button onClick={onEnquiry} className="text-[11px] px-2.5 py-1.5 bg-[#C9A84C] text-[#0B1929] font-semibold flex-shrink-0">Make an Enquiry</button>
+          </div>
+
+          {/* Messages */}
+          <div ref={listRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-3 bg-[#F5F0E8]/50" aria-live="polite">
+            <div className="max-w-[85%] bg-white border border-[#d4cbbf] px-3 py-2 text-sm text-[#0B1929] leading-relaxed">{CHAT_WELCOME}</div>
+            {messages.length === 0 && (
+              <div className="flex flex-wrap gap-2 pt-1">
+                {CHAT_SUGGESTIONS.map((sug) => (
+                  <button key={sug} onClick={() => ask(sug)} className="text-xs px-3 py-1.5 border border-[#C9A84C] text-[#0B1929] bg-white hover:bg-[#C9A84C]/10 text-left">
+                    {sug}
+                  </button>
+                ))}
+              </div>
+            )}
+            {messages.map((m, i) => (
+              <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
+                <div
+                  className={`max-w-[85%] px-3 py-2 text-sm leading-relaxed whitespace-pre-wrap ${
+                    m.role === "user" ? "bg-[#0B1929] text-white" : "bg-white border border-[#d4cbbf] text-[#0B1929]"
+                  }`}
+                >
+                  <ChatText text={m.content} />
+                </div>
+              </div>
+            ))}
+            {thinking && (
+              <div className="flex justify-start">
+                <div className="bg-white border border-[#d4cbbf] px-3 py-2 text-sm text-[#4a5568] flex gap-1" aria-label="Assistant is typing">
+                  <span className="animate-pulse">●</span>
+                  <span className="animate-pulse [animation-delay:150ms]">●</span>
+                  <span className="animate-pulse [animation-delay:300ms]">●</span>
+                </div>
+              </div>
+            )}
+            {error && <div className="text-xs text-red-600 bg-red-50 border border-red-200 px-3 py-2">{error}</div>}
+          </div>
+
+          {/* Input */}
+          <form
+            onSubmit={(e) => { e.preventDefault(); ask(input); }}
+            className="border-t border-[#d4cbbf] p-3 flex gap-2 items-end bg-white"
+          >
+            <textarea
+              ref={inputRef}
+              rows={1}
+              value={input}
+              maxLength={1500}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(input); } }}
+              placeholder="Type your question…"
+              aria-label="Message"
+              className="flex-1 resize-none px-3 py-2 border border-[#d4cbbf] text-sm max-h-28"
+            />
+            <button type="submit" disabled={thinking || !input.trim()} className="btn-gold px-4 py-2 text-sm disabled:opacity-50">Send</button>
+          </form>
+        </div>
+      )}
+    </>
+  );
+}
+
+// ─── Page Router ──────────────────────────────────────────────────────────────
+
+function PageContent({ page, onModal, onNav }: { page: NavPage; onModal: (m: Modal) => void; onNav: (p: NavPage) => void }) {
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [page]);
+
+  if (page === "home") return (
+    <>
+      <Hero onModal={onModal} onNav={onNav} />
+      <ServicesSection />
+      <RatesSection onModal={onModal} />
+      <HowItWorksSection />
+      <AboutSection />
+      <ContactSection onModal={onModal} />
+    </>
+  );
+
+  if (page === "services") return (
+    <div className="pt-24">
+      <div className="bg-[#0B1929] py-16 px-6">
+        <div className="max-w-7xl mx-auto">
+          <div className="divider" />
+          <h1 className="serif text-4xl lg:text-5xl text-white mb-3">Our Services</h1>
+          <p className="text-white/50">Comprehensive freight and forwarding solutions — air, sea, ground, and storage.</p>
+        </div>
+      </div>
+      <ServicesSection />
+      <HowItWorksSection />
+    </div>
+  );
+
+  if (page === "rates") return (
+    <div className="pt-24">
+      <RatesSection onModal={onModal} />
+    </div>
+  );
+
+  if (page === "how") return (
+    <div className="pt-24">
+      <div className="bg-[#0B1929] py-16 px-6">
+        <div className="max-w-7xl mx-auto">
+          <div className="divider" />
+          <h1 className="serif text-4xl lg:text-5xl text-white mb-3">How It Works</h1>
+          <p className="text-white/50">Six clear steps from enquiry to delivery.</p>
+        </div>
+      </div>
+      <HowItWorksSection />
+    </div>
+  );
+
+  if (page === "about") return (
+    <div className="pt-24">
+      <AboutSection />
+    </div>
+  );
+
+  if (page === "contact") return (
+    <div className="pt-24">
+      <div className="bg-[#0B1929] py-16 px-6">
+        <div className="max-w-7xl mx-auto">
+          <div className="divider" />
+          <h1 className="serif text-4xl lg:text-5xl text-white mb-3">Contact Us</h1>
+          <p className="text-white/50">Make an enquiry, track a shipment, or get a custom rate.</p>
+        </div>
+      </div>
+      <ContactSection onModal={onModal} />
+    </div>
+  );
+
+  return null;
+}
+
+// ─── App ──────────────────────────────────────────────────────────────────────
+
+function App() {
+  // After paying from the portal, Paystack brings the client back here — reopen their portal.
+  const [page, setPage] = useState<NavPage>(() => {
+    try {
+      if (sessionStorage.getItem("hgg_return_portal")) { sessionStorage.removeItem("hgg_return_portal"); return "portal"; }
+    } catch { /* ignore */ }
+    return "home";
+  });
+  const [modal, setModalRaw] = useState<Modal>(null);
+  // Portal opens invoice/payment/enquiry already filled in
+  const [invoicePreset, setInvoicePreset] = useState<{ shipment: Shipment; email: string; showInvoice?: boolean } | undefined>();
+  const [enquiryPrefill, setEnquiryPrefill] = useState<{ name: string; email: string; phone: string } | undefined>();
+  const [portalKey, setPortalKey] = useState(0);
+  const [clientSignedIn, setClientSignedIn] = useState(() => !!getClientSession());
+  useEffect(() => { if (page === "portal") window.scrollTo({ top: 0 }); }, [page]);
+  const setModal = (m: Modal) => {
+    if (m === null) { setInvoicePreset(undefined); setEnquiryPrefill(undefined); }
+    setModalRaw(m);
+  };
+  const [adminMode, setAdminMode] = useState(false);
+  // Paystack redirects back with ?reference=… (and trxref=…) after checkout
+  const [payRef, setPayRef] = useState<string | null>(() => {
+    const q = new URLSearchParams(window.location.search);
+    return q.get("reference") || q.get("trxref");
+  });
+  const [payCancelled] = useState(() => new URLSearchParams(window.location.search).get("cancelled") === "1");
+  useEffect(() => {
+    if (payRef) window.history.replaceState(null, "", window.location.pathname); // tidy the address bar
+  }, [payRef]);
+
+  // Secret URL-style trigger: add ?admin to URL or click hidden footer link
+  useEffect(() => {
+    if (window.location.search.includes("admin")) setAdminMode(true);
+  }, []);
+
+  if (adminMode) return <AdminPanel onExit={() => setAdminMode(false)} />;
+
+  return (
+    <div className="min-h-screen bg-[#F5F0E8]">
+      <NavBar activePage={page} onNav={setPage} clientSignedIn={clientSignedIn} />
+      {page === "portal" ? (
+        <div className="pt-28 pb-20 px-6">
+          <div className="max-w-6xl mx-auto">
+            <ClientPortal
+              key={portalKey}
+              onPay={(s, email) => { setInvoicePreset({ shipment: s, email }); setModalRaw("payment"); }}
+              onInvoice={(s, email) => { setInvoicePreset({ shipment: s, email, showInvoice: true }); setModalRaw("invoice"); }}
+              onEnquiry={(prefill) => { setEnquiryPrefill(prefill); setModalRaw("enquiry"); }}
+              onAskAssistant={() => window.dispatchEvent(new Event("hgg-open-chat"))}
+              onAuthChange={setClientSignedIn}
+            />
+          </div>
+        </div>
+      ) : (
+        <PageContent page={page} onModal={setModal} onNav={setPage} />
+      )}
+      <Footer onNav={setPage} onAdmin={() => setAdminMode(true)} />
+
+      {/* Floating track button */}
+      <button
+        onClick={() => setModal("track")}
+        className="fixed bottom-6 right-24 z-40 bg-[#C9A84C] text-[#0B1929] px-4 py-3 text-xs font-bold tracking-wide uppercase shadow-xl hover:bg-[#E4C97A] transition-colors flex items-center gap-2"
+      >
+        <span>📦</span> Track
+      </button>
+
+      <ChatWidget onEnquiry={() => setModal("enquiry")} />
+
+      {/* Modals */}
+      {modal === "track" && <TrackModal onClose={() => setModal(null)} />}
+      {modal === "enquiry" && <EnquiryModal prefill={enquiryPrefill} onClose={() => { setModal(null); setPortalKey((k) => k + 1); }} />}
+      {modal === "invoice" && <InvoiceModal preset={invoicePreset} onClose={() => setModal(null)} onPaid={(r) => { setModal(null); setPayRef(r); }} />}
+      {modal === "payment" && <PaymentModal preset={invoicePreset} onClose={() => setModal(null)} onPaid={(r) => { setModal(null); setPayRef(r); }} />}
+      {payRef && <PaymentResultModal reference={payRef} cancelled={payCancelled} onClose={() => { setPayRef(null); setPortalKey((k) => k + 1); }} />}
+      {modal === "rateRequest" && <RateRequestModal onClose={() => setModal(null)} />}
+    </div>
+  );
+}
+
+export default App;

@@ -1,0 +1,490 @@
+import { useState, useEffect, useCallback } from "react";
+import {
+  Shipment,
+  ClientOverview,
+  ClientEnquiry,
+  getClientSession,
+  clientLogout,
+  requestClientCode,
+  verifyClientCode,
+  loadClientOverview,
+  saveClientProfile,
+  getPackages,
+  packageTotals,
+  describePackage,
+  invoiceTotals,
+} from "./adminStore";
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+const naira = (n: number) => "₦" + n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtDate = (iso?: string) =>
+  iso ? new Date(iso).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }) : "—";
+
+const isDelivered = (s: Shipment) => s.status === "Delivered";
+const isPaid = (s: Shipment) => s.payment?.status === "paid";
+const hasPrice = (s: Shipment) => s.estimatedPrice > 0;
+const amountDue = (s: Shipment) => invoiceTotals(s.estimatedPrice || 0, []).total;
+
+function statusColor(status: string) {
+  if (status === "Delivered") return "bg-green-100 text-green-700";
+  if (status === "On Hold") return "bg-red-100 text-red-700";
+  if (status === "Out for Delivery" || status === "Awaiting Pickup") return "bg-purple-100 text-purple-700";
+  if (status.includes("Transit") || status.includes("Departed")) return "bg-blue-100 text-blue-700";
+  return "bg-[#F5F0E8] text-[#4a5568]";
+}
+
+function PayBadge({ s }: { s: Shipment }) {
+  if (isPaid(s)) return <span className="text-[11px] px-2 py-0.5 bg-green-100 text-green-700 font-medium">Paid</span>;
+  if (!hasPrice(s)) return <span className="text-[11px] px-2 py-0.5 bg-[#F5F0E8] text-[#4a5568] font-medium">Awaiting price</span>;
+  return <span className="text-[11px] px-2 py-0.5 bg-amber-100 text-amber-800 font-medium">Unpaid</span>;
+}
+
+const input = "w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white";
+const label = "text-xs text-[#4a5568] uppercase tracking-wide block mb-1";
+
+// ─── Sign in (email → 6-digit code) ───────────────────────────────────────────
+
+function ClientLogin({ onSignedIn }: { onSignedIn: () => void }) {
+  const [step, setStep] = useState<"email" | "code">("email");
+  const [email, setEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [info, setInfo] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const sendCode = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setBusy(true); setErr(""); setInfo("");
+    try {
+      setInfo(await requestClientCode(email));
+      setStep("code");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Something went wrong.");
+    } finally { setBusy(false); }
+  };
+
+  const verify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true); setErr("");
+    try {
+      await verifyClientCode(email, code);
+      onSignedIn();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Something went wrong.");
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="max-w-md mx-auto bg-white border border-[#d4cbbf] p-8">
+      <div className="divider" />
+      <h1 className="serif text-3xl text-[#0B1929] mb-2">Client Login</h1>
+      <p className="text-[#4a5568] text-sm mb-6">
+        Track all your shipments, view invoices and pay online. Sign in with the email address you used when booking with us — no password needed.
+      </p>
+
+      {step === "email" ? (
+        <form onSubmit={sendCode} className="space-y-4">
+          <div>
+            <label className={label}>Email address</label>
+            <input required type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className={input} placeholder="you@example.com" />
+          </div>
+          {err && <p className="text-red-600 text-sm">{err}</p>}
+          <button type="submit" disabled={busy} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">
+            {busy ? "Sending…" : "Email me a sign-in code"}
+          </button>
+        </form>
+      ) : (
+        <form onSubmit={verify} className="space-y-4">
+          {info && <div className="bg-[#F5F0E8] border border-[#d4cbbf] text-sm text-[#0B1929] px-4 py-3">{info}</div>}
+          <div>
+            <label className={label}>6-digit code</label>
+            <input
+              required
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              className={`${input} mono text-2xl tracking-[0.5em] text-center`}
+              placeholder="••••••"
+              aria-label="Sign-in code"
+            />
+          </div>
+          {err && <p className="text-red-600 text-sm">{err}</p>}
+          <button type="submit" disabled={busy || code.length !== 6} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">
+            {busy ? "Checking…" : "Sign In"}
+          </button>
+          <div className="flex justify-between text-xs">
+            <button type="button" onClick={() => { setStep("email"); setCode(""); setErr(""); }} className="text-[#4a5568] hover:underline">← Use a different email</button>
+            <button type="button" onClick={() => sendCode()} disabled={busy} className="text-[#C9A84C] hover:underline">Resend code</button>
+          </div>
+        </form>
+      )}
+      <p className="text-[11px] text-[#4a5568] mt-6">
+        New to Hamsy-G? Your account is created automatically when you send an enquiry or book a shipment with us.
+      </p>
+    </div>
+  );
+}
+
+// ─── Shipment detail ──────────────────────────────────────────────────────────
+
+function ShipmentDetail({ s, onPay, onInvoice }: { s: Shipment; onPay: () => void; onInvoice: () => void }) {
+  const pk = getPackages(s);
+  const t = packageTotals(pk, s.service);
+  return (
+    <div className="px-5 pb-6 pt-5 border-t border-[#d4cbbf]/60 space-y-6">
+      <div className="grid md:grid-cols-4 gap-4 text-sm">
+        {[
+          ["Route", `${s.origin} → ${s.destination}`],
+          ["Service", s.service],
+          ["Current location", s.location || "—"],
+          ["ETA", s.eta || "—"],
+        ].map(([l, v]) => (
+          <div key={l}>
+            <div className="text-[11px] text-[#4a5568] uppercase tracking-wide">{l}</div>
+            <div className="text-[#0B1929]">{v}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="grid lg:grid-cols-2 gap-6">
+        <div>
+          <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3">Journey</div>
+          <ol className="relative border-l-2 border-[#d4cbbf] ml-2 space-y-3">
+            {s.steps.map((st) => (
+              <li key={st.label} className="ml-4">
+                <span className={`absolute -left-[7px] w-3 h-3 rounded-full ${st.done ? "bg-[#C9A84C]" : "bg-white border-2 border-[#d4cbbf]"}`} />
+                <div className="flex justify-between gap-3 text-sm">
+                  <span className={st.done ? "text-[#0B1929] font-medium" : "text-[#4a5568]"}>{st.label}</span>
+                  <span className={`mono text-xs ${st.done ? "text-[#C9A84C]" : "text-[#d4cbbf]"}`}>{st.date}</span>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
+        <div>
+          <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3">Packages</div>
+          <ul className="space-y-1.5 text-sm text-[#0B1929]">
+            {pk.map((p, i) => <li key={i} className="mono text-xs">{describePackage(p, i)}</li>)}
+          </ul>
+          <div className="text-xs text-[#4a5568] mono mt-2">
+            {t.pieces} pcs · {t.actualKg.toFixed(2)}kg actual · {t.chargeableKg.toFixed(2)}kg chargeable
+          </div>
+          {s.cargoDesc && (
+            <div className="mt-4">
+              <div className="text-[11px] text-[#4a5568] uppercase tracking-wide">Cargo</div>
+              <div className="text-sm text-[#0B1929]">{s.cargoDesc}</div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-3 flex items-center justify-between gap-4 flex-wrap">
+        <div className="text-sm">
+          {isPaid(s) ? (
+            <span className="text-green-700">✓ Paid {naira(s.payment!.amount)} on {fmtDate(s.payment!.paidAt)}</span>
+          ) : hasPrice(s) ? (
+            <span className="text-[#0B1929]">Amount due: <strong className="mono">{naira(amountDue(s))}</strong> <span className="text-[#4a5568] text-xs">(before optional add-ons)</span></span>
+          ) : (
+            <span className="text-[#4a5568]">Your invoice will be ready once our team confirms the price.</span>
+          )}
+        </div>
+        <div className="flex gap-2">
+          {hasPrice(s) && (
+            <button onClick={onInvoice} className="text-xs px-3 py-2 border border-[#0B1929] text-[#0B1929] hover:bg-[#0B1929] hover:text-white">
+              {isPaid(s) ? "View Receipt" : "View Invoice"}
+            </button>
+          )}
+          {hasPrice(s) && !isPaid(s) && <button onClick={onPay} className="text-xs px-4 py-2 btn-gold">Pay Now</button>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Portal ───────────────────────────────────────────────────────────────────
+
+type Tab = "dashboard" | "shipments" | "invoices" | "enquiries" | "profile" | "help";
+
+export default function ClientPortal({
+  onPay,
+  onInvoice,
+  onEnquiry,
+  onAskAssistant,
+  onAuthChange,
+}: {
+  onPay: (s: Shipment, email: string) => void;
+  onInvoice: (s: Shipment, email: string) => void;
+  onEnquiry: (prefill: { name: string; email: string; phone: string }) => void;
+  onAskAssistant: () => void;
+  onAuthChange?: (signedIn: boolean) => void;
+}) {
+  const [signedIn, setSignedIn] = useState(() => !!getClientSession());
+  const [data, setData] = useState<ClientOverview | null>(null);
+  const [err, setErr] = useState("");
+  const [tab, setTab] = useState<Tab>("dashboard");
+  const [openRef, setOpenRef] = useState<string | null>(null);
+
+  const refresh = useCallback(() => {
+    loadClientOverview()
+      .then((d) => { setData(d); setErr(""); })
+      .catch((e) => {
+        if (!getClientSession()) { setSignedIn(false); setData(null); }
+        else setErr(e instanceof Error ? e.message : "Could not load your account.");
+      });
+  }, []);
+  useEffect(() => { if (signedIn) refresh(); }, [signedIn, refresh]);
+  useEffect(() => { onAuthChange?.(signedIn); }, [signedIn, onAuthChange]);
+
+  if (!signedIn) return <ClientLogin onSignedIn={() => setSignedIn(true)} />;
+  if (!data) {
+    return (
+      <div className="text-center py-20 text-[#4a5568] text-sm">
+        {err ? <>{err} <button onClick={refresh} className="underline ml-2">Retry</button></> : "Loading your account…"}
+      </div>
+    );
+  }
+
+  const { shipments, enquiries, profile, email } = data;
+  const active = shipments.filter((s) => !isDelivered(s));
+  const unpaid = shipments.filter((s) => hasPrice(s) && !isPaid(s));
+  const totalDue = unpaid.reduce((n, s) => n + amountDue(s), 0);
+  const firstName = (profile.name || "").split(" ")[0];
+  const prefill = { name: profile.name, email, phone: profile.phone };
+
+  const signOut = () => { clientLogout(); setSignedIn(false); setData(null); setTab("dashboard"); };
+  const openShipment = (ref: string) => { setTab("shipments"); setOpenRef(ref); };
+
+  const tabs: { id: Tab; label: string }[] = [
+    { id: "dashboard", label: "Dashboard" },
+    { id: "shipments", label: `My Shipments (${shipments.length})` },
+    { id: "invoices", label: unpaid.length ? `Invoices & Payments (${unpaid.length} due)` : "Invoices & Payments" },
+    { id: "enquiries", label: "My Enquiries" },
+    { id: "profile", label: "Profile" },
+    { id: "help", label: "Help" },
+  ];
+
+  const ShipmentRow = ({ s }: { s: Shipment }) => (
+    <button onClick={() => openShipment(s.ref)} className="w-full text-left flex items-center gap-4 border-b border-[#d4cbbf]/50 py-3 hover:bg-[#F5F0E8]/60 px-2 flex-wrap md:flex-nowrap">
+      <span className="mono text-[#C9A84C] text-sm font-medium flex-shrink-0">{s.ref}</span>
+      <span className="text-[#0B1929] text-sm basis-full md:basis-auto md:flex-1 min-w-0 truncate order-last md:order-none">{s.origin} → {s.destination}</span>
+      <span className={`text-xs px-2 py-1 flex-shrink-0 ${statusColor(s.status)}`}>{s.status}</span>
+      <PayBadge s={s} />
+    </button>
+  );
+
+  return (
+    <div>
+      {/* Header */}
+      <div className="flex items-end justify-between gap-4 flex-wrap mb-6">
+        <div>
+          <div className="divider" />
+          <h1 className="serif text-3xl lg:text-4xl text-[#0B1929]">{firstName ? `Welcome, ${firstName}` : "Your Account"}</h1>
+          <p className="text-[#4a5568] text-sm mt-1">{email}</p>
+        </div>
+        <div className="flex gap-2">
+          <button onClick={() => onEnquiry(prefill)} className="btn-gold px-4 py-2.5 text-sm rounded-sm">+ New Enquiry</button>
+          <button onClick={signOut} className="border border-[#d4cbbf] px-4 py-2.5 text-sm text-[#4a5568] hover:bg-white">Sign Out</button>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex gap-0 overflow-x-auto border-b border-[#d4cbbf] mb-6 bg-white">
+        {tabs.map((t) => (
+          <button key={t.id} onClick={() => setTab(t.id)} className={`px-4 py-3 text-sm whitespace-nowrap border-b-2 ${tab === t.id ? "border-[#C9A84C] text-[#0B1929] font-medium" : "border-transparent text-[#4a5568] hover:text-[#0B1929]"}`}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {err && <div className="bg-red-50 border border-red-200 text-red-600 text-sm px-4 py-3 mb-4">{err}</div>}
+
+      {/* Dashboard */}
+      {tab === "dashboard" && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            {[
+              ["Active shipments", String(active.length), () => setTab("shipments")],
+              ["Invoices due", unpaid.length ? `${unpaid.length} · ${naira(totalDue)}` : "None", () => setTab("invoices")],
+              ["Open enquiries", String(enquiries.filter((e) => e.status === "new").length), () => setTab("enquiries")],
+            ].map(([l, v, go]) => (
+              <button key={l as string} onClick={go as () => void} className="text-left bg-white border border-[#d4cbbf] p-5 hover:border-[#C9A84C]">
+                <div className="text-xs text-[#4a5568] uppercase tracking-wide">{l as string}</div>
+                <div className="serif text-2xl text-[#0B1929] mt-1">{v as string}</div>
+              </button>
+            ))}
+          </div>
+
+          {unpaid.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 px-5 py-4 flex items-center justify-between gap-4 flex-wrap">
+              <span className="text-sm text-amber-900">You have {unpaid.length} unpaid invoice{unpaid.length > 1 ? "s" : ""} totalling <strong>{naira(totalDue)}</strong>.</span>
+              <button onClick={() => setTab("invoices")} className="text-xs px-4 py-2 btn-gold">Pay now</button>
+            </div>
+          )}
+
+          <div className="bg-white border border-[#d4cbbf] p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="serif text-lg text-[#0B1929]">Recent shipments</h2>
+              {shipments.length > 0 && <button onClick={() => setTab("shipments")} className="text-[#C9A84C] text-xs hover:underline">View all →</button>}
+            </div>
+            {shipments.length === 0 ? (
+              <p className="text-sm text-[#4a5568] py-4">No shipments yet. Once our team registers your cargo, it will appear here with live tracking.</p>
+            ) : (
+              shipments.slice(0, 5).map((s) => <ShipmentRow key={s.ref} s={s} />)
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Shipments */}
+      {tab === "shipments" && (
+        <div className="space-y-3">
+          {shipments.length === 0 && <p className="text-sm text-[#4a5568] bg-white border border-[#d4cbbf] p-6">No shipments yet.</p>}
+          {shipments.map((s) => {
+            const open = openRef === s.ref;
+            const last = [...s.steps].reverse().find((x) => x.done);
+            return (
+              <div key={s.ref} className="bg-white border border-[#d4cbbf]">
+                <button onClick={() => setOpenRef(open ? null : s.ref)} className="w-full text-left px-5 py-4 flex items-center gap-4 flex-wrap md:flex-nowrap">
+                  <span className="mono text-[#C9A84C] font-medium flex-shrink-0">{s.ref}</span>
+                  <span className="text-[#0B1929] text-sm basis-full md:basis-auto md:flex-1 min-w-0 order-last md:order-none">
+                    {s.origin} → {s.destination}
+                    <span className="block text-xs text-[#4a5568]">Booked {fmtDate(s.createdAt)}{last ? ` · last update ${last.date}` : ""}</span>
+                  </span>
+                  <span className={`text-xs px-2 py-1 flex-shrink-0 ${statusColor(s.status)}`}>{s.status}</span>
+                  <PayBadge s={s} />
+                  <span className="text-[#C9A84C] text-xs">{open ? "▲" : "▼"}</span>
+                </button>
+                {open && <ShipmentDetail s={s} onPay={() => onPay(s, email)} onInvoice={() => onInvoice(s, email)} />}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Invoices & payments */}
+      {tab === "invoices" && (
+        <div className="bg-white border border-[#d4cbbf] p-5 overflow-x-auto">
+          {shipments.filter(hasPrice).length === 0 ? (
+            <p className="text-sm text-[#4a5568] py-4">No invoices yet. Invoices appear once our team confirms the price of a shipment.</p>
+          ) : (
+            <table className="w-full min-w-[640px] text-sm">
+              <thead>
+                <tr className="border-b border-[#d4cbbf] text-left text-[11px] text-[#4a5568] uppercase tracking-wide">
+                  <th className="py-2 pr-3 font-medium">Shipment</th>
+                  <th className="py-2 pr-3 font-medium">Route</th>
+                  <th className="py-2 pr-3 font-medium">Amount</th>
+                  <th className="py-2 pr-3 font-medium">Status</th>
+                  <th className="py-2 font-medium" />
+                </tr>
+              </thead>
+              <tbody>
+                {shipments.filter(hasPrice).map((s) => (
+                  <tr key={s.ref} className="border-b border-[#d4cbbf]/50">
+                    <td className="py-3 pr-3 mono text-[#C9A84C]">{s.ref}</td>
+                    <td className="py-3 pr-3 text-[#0B1929]">{s.destination}</td>
+                    <td className="py-3 pr-3 mono">{naira(isPaid(s) ? s.payment!.amount : amountDue(s))}</td>
+                    <td className="py-3 pr-3">
+                      <PayBadge s={s} />
+                      {isPaid(s) && <div className="text-[11px] text-[#4a5568] mt-1">{fmtDate(s.payment!.paidAt)}{s.payment!.method === "paystack" && s.payment!.channel ? ` · ${s.payment!.channel.replace(/_/g, " ")}` : ""}</div>}
+                    </td>
+                    <td className="py-3 text-right whitespace-nowrap">
+                      <button onClick={() => onInvoice(s, email)} className="text-xs px-3 py-1.5 border border-[#0B1929] text-[#0B1929] mr-2">{isPaid(s) ? "Receipt" : "Invoice"}</button>
+                      {!isPaid(s) && <button onClick={() => onPay(s, email)} className="text-xs px-3 py-1.5 btn-gold">Pay</button>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <p className="text-[11px] text-[#4a5568] mt-4">Payments are processed securely by Paystack (card, bank transfer or USSD). Paid by cash or transfer at our office? It will show here once our team records it.</p>
+        </div>
+      )}
+
+      {/* Enquiries */}
+      {tab === "enquiries" && (
+        <div className="space-y-3">
+          <div className="flex justify-end"><button onClick={() => onEnquiry(prefill)} className="btn-gold px-4 py-2 text-sm rounded-sm">+ New Enquiry</button></div>
+          {enquiries.length === 0 && <p className="text-sm text-[#4a5568] bg-white border border-[#d4cbbf] p-6">You haven't sent any shipping enquiries yet.</p>}
+          {enquiries.map((e: ClientEnquiry) => {
+            const t = e.packageList?.length ? packageTotals(e.packageList, e.details.service || "Air Freight") : null;
+            return (
+              <div key={e.id} className="bg-white border border-[#d4cbbf] px-5 py-4">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="text-sm text-[#0B1929]">
+                    <strong>{e.details.origin || "—"} → {e.details.destination || "—"}</strong>
+                    <span className="text-[#4a5568]"> · {e.details.service}{t ? ` · ${t.pieces} pcs, ${t.actualKg.toFixed(1)}kg` : ""}</span>
+                  </div>
+                  <span className={`text-xs px-2 py-1 ${e.status === "handled" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-800"}`}>
+                    {e.status === "handled" ? "Responded" : "Received — we'll be in touch"}
+                  </span>
+                </div>
+                <div className="text-xs text-[#4a5568] mt-1">Sent {fmtDate(e.createdAt)}{e.details.estimate ? ` · Estimate shown: ${e.details.estimate}` : ""}</div>
+                {e.details.cargo && <div className="text-sm text-[#0B1929] mt-2">{e.details.cargo}</div>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Profile */}
+      {tab === "profile" && <ProfileForm data={data} onSaved={refresh} />}
+
+      {/* Help */}
+      {tab === "help" && (
+        <div className="grid md:grid-cols-2 gap-6">
+          <div className="bg-[#0B1929] p-6 text-white">
+            <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-2">Ask our assistant</div>
+            <p className="text-white/70 text-sm mb-4">Get instant answers about your shipments, payments, rates and what you can ship — 24/7.</p>
+            <button onClick={onAskAssistant} className="btn-gold px-5 py-2.5 text-sm rounded-sm">💬 Open chat</button>
+          </div>
+          <div className="bg-white border border-[#d4cbbf] p-6 text-sm space-y-2">
+            <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-2">Contact our office</div>
+            <div><span className="text-[#4a5568]">Email: </span><a href="mailto:info@hamsygglobal.com" className="text-[#0B1929] underline">info@hamsygglobal.com</a></div>
+            <div><span className="text-[#4a5568]">Office: </span>Lagos, Nigeria</div>
+            <div><span className="text-[#4a5568]">Hours: </span>Mon – Sat, 8am – 6pm WAT</div>
+            <p className="text-xs text-[#4a5568] pt-2">Please quote your shipment reference (e.g. HGG-2026-AB12CD) when you contact us.</p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ProfileForm({ data, onSaved }: { data: ClientOverview; onSaved: () => void }) {
+  const [p, setP] = useState({
+    name: data.profile.name || "", phone: data.profile.phone || "",
+    address: data.profile.address || "", city: data.profile.city || "", country: data.profile.country || "Nigeria",
+  });
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true); setMsg(""); setErr("");
+    try { await saveClientProfile(p); setMsg("Saved. Your details will be filled in automatically next time."); onSaved(); }
+    catch (e) { setErr(e instanceof Error ? e.message : "Could not save."); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <form onSubmit={save} className="bg-white border border-[#d4cbbf] p-6 max-w-2xl space-y-4">
+      <div className="grid md:grid-cols-2 gap-4">
+        <div><label className={label}>Full name</label><input value={p.name} onChange={(e) => setP({ ...p, name: e.target.value })} className={input} /></div>
+        <div><label className={label}>Phone</label><input value={p.phone} onChange={(e) => setP({ ...p, phone: e.target.value })} className={input} placeholder="+234 ..." /></div>
+      </div>
+      <div><label className={label}>Email</label><input value={data.email} disabled className={`${input} bg-[#F5F0E8] text-[#4a5568]`} /></div>
+      <div><label className={label}>Default pickup / delivery address</label><input value={p.address} onChange={(e) => setP({ ...p, address: e.target.value })} className={input} placeholder="Street and house number" /></div>
+      <div className="grid md:grid-cols-2 gap-4">
+        <div><label className={label}>City</label><input value={p.city} onChange={(e) => setP({ ...p, city: e.target.value })} className={input} /></div>
+        <div><label className={label}>Country</label><input value={p.country} onChange={(e) => setP({ ...p, country: e.target.value })} className={input} /></div>
+      </div>
+      {msg && <p className="text-green-700 text-sm">{msg}</p>}
+      {err && <p className="text-red-600 text-sm">{err}</p>}
+      <button type="submit" disabled={busy} className="btn-gold px-6 py-2.5 text-sm rounded-sm disabled:opacity-60">{busy ? "Saving…" : "Save Profile"}</button>
+      <p className="text-[11px] text-[#4a5568]">To change the email on a shipment, please contact our office.</p>
+    </form>
+  );
+}

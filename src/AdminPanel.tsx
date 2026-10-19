@@ -1,0 +1,1538 @@
+import { useState, useEffect, useCallback } from "react";
+import {
+  loadShipments,
+  createShipment,
+  updateShipment,
+  deleteShipment,
+  Shipment,
+  ShipmentStep,
+  loadRates,
+  saveRates,
+  ShippingRate,
+  login,
+  logout,
+  isLoggedIn,
+  currentUser,
+  changeMyPassword,
+  loadStaff,
+  createStaff,
+  updateStaff,
+  deleteStaff,
+  StaffAccount,
+  StaffUser,
+  Role,
+  ShipmentPackage,
+  getPackages,
+  packageTotals,
+  describePackage,
+  SavedEnquiry,
+  loadEnquiries,
+  setEnquiryStatus,
+  deleteEnquiry,
+} from "./adminStore";
+import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
+
+const STEP_LABELS = [
+  "Shipment Received",
+  "Packaged & Documented",
+  "Customs Cleared (Origin)",
+  "Departed Origin",
+  "Arrived Destination Port",
+  "Customs Cleared (Destination)",
+  "Out for Delivery / Ready for Pickup",
+];
+
+const STATUS_OPTIONS = [
+  "Shipment Received",
+  "Packaged & Documented",
+  "Customs Cleared (Origin)",
+  "In Transit",
+  "Arrived at Destination",
+  "Awaiting Customs Clearance",
+  "Customs Cleared (Destination)",
+  "Out for Delivery",
+  "Awaiting Pickup",
+  "Delivered",
+  "On Hold",
+];
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function fmt(n: number) {
+  return `₦${n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function calcPrice(
+  packages: ShipmentPackage[],
+  service: "Air Freight" | "Sea Freight",
+  rateRow: ShippingRate | undefined
+) {
+  const perKg = rateRow ? (service === "Air Freight" ? rateRow.air : rateRow.sea) : 0;
+  const t = packageTotals(packages, service);
+  const subtotal = t.chargeableKg * perKg;
+  const vat = subtotal * 0.075;
+  return {
+    pieces: t.pieces,
+    actualKg: parseFloat(t.actualKg.toFixed(2)),
+    volKg: parseFloat(t.volKg.toFixed(2)),
+    chargeableKg: parseFloat(t.chargeableKg.toFixed(2)),
+    unitPrice: perKg,
+    subtotal,
+    vat,
+    total: subtotal + vat,
+  };
+}
+
+type PkgRow = { id: number; label: string; weight: string; quantity: string; l: string; w: string; h: string };
+const newPkgRow = (id: number): PkgRow => ({ id, label: "", weight: "", quantity: "1", l: "", w: "", h: "" });
+const toPackage = (r: PkgRow): ShipmentPackage => ({
+  label: r.label.trim(),
+  weight: parseFloat(r.weight) || 0,
+  quantity: Math.max(1, parseInt(r.quantity) || 1),
+  dimensions: { l: parseFloat(r.l) || 0, w: parseFloat(r.w) || 0, h: parseFloat(r.h) || 0 },
+});
+
+// ─── Login ────────────────────────────────────────────────────────────────────
+
+function Login({ onLogin }: { onLogin: () => void }) {
+  const [username, setUsername] = useState("");
+  const [pw, setPw] = useState("");
+  const [err, setErr] = useState("");
+  const [show, setShow] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const attempt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setErr("");
+    try {
+      await login(username, pw);
+      onLogin();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Sign-in failed. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#0B1929] flex items-center justify-center px-4">
+      <div className="w-full max-w-sm bg-white p-8">
+        <div className="flex items-center gap-3 mb-8">
+          <div
+            className="w-10 h-10 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] font-bold text-lg"
+            style={{ clipPath: "polygon(50% 0%,100% 25%,100% 75%,50% 100%,0% 75%,0% 25%)" }}
+          >
+            H
+          </div>
+          <div>
+            <div className="text-[#0B1929] font-semibold text-sm">Hamsy-G Admin</div>
+            <div className="text-[#C9A84C] text-xs tracking-widest uppercase">Staff Portal</div>
+          </div>
+        </div>
+        <h2 className="serif text-2xl text-[#0B1929] mb-1">Sign In</h2>
+        <p className="text-[#4a5568] text-sm mb-6">Restricted to authorised staff only.</p>
+        <form onSubmit={attempt} className="space-y-4">
+          <input
+            required
+            autoComplete="username"
+            autoCapitalize="none"
+            value={username}
+            onChange={(e) => { setUsername(e.target.value); setErr(""); }}
+            className="w-full px-4 py-3 border border-[#d4cbbf] text-sm rounded-sm"
+            placeholder="Username"
+          />
+          <div className="relative">
+            <input
+              type={show ? "text" : "password"}
+              required
+              value={pw}
+              onChange={(e) => { setPw(e.target.value); setErr(""); }}
+              className="w-full px-4 py-3 border border-[#d4cbbf] text-sm rounded-sm"
+              autoComplete="current-password"
+              placeholder="Password"
+            />
+            <button type="button" onClick={() => setShow(!show)} className="absolute right-3 top-1/2 -translate-y-1/2 text-[#4a5568] text-xs">
+              {show ? "Hide" : "Show"}
+            </button>
+          </div>
+          {err && <p className="text-red-500 text-xs">{err}</p>}
+          <button type="submit" disabled={busy} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">{busy ? "Signing in…" : "Sign In"}</button>
+        </form>
+        <p className="text-[#4a5568] text-xs mt-6 text-center">This portal is for Hamsy-G staff only. Unauthorised access is prohibited.</p>
+      </div>
+    </div>
+  );
+}
+
+// ─── New Shipment Form ────────────────────────────────────────────────────────
+
+function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
+  const [rates, setRates] = useState<ShippingRate[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitErr, setSubmitErr] = useState("");
+
+  useEffect(() => {
+    loadRates()
+      .then((r) => {
+        setRates(r);
+        setForm((f) => (f.rateId ? f : { ...f, rateId: r[0]?.id ?? "" }));
+      })
+      .catch((e) => setSubmitErr(e instanceof Error ? e.message : "Could not load rates."));
+  }, []);
+
+  const blank = {
+    clientName: "", clientEmail: "", clientPhone: "",
+    originCountry: DEFAULT_ORIGIN_COUNTRY, originCity: "Ikeja",
+    destinationCountry: "GB", destinationCity: "",
+    origin: "Lagos, Nigeria", destination: "",
+    service: "Air Freight" as Shipment["service"],
+    cargoDesc: "",
+    etaRaw: "",   // YYYY-MM-DD for the input
+    eta: "",      // formatted display string
+    location: "HGG Warehouse, Lagos",
+    estimatedPrice: 0,
+    rateId: "",
+  };
+
+  const [form, setForm] = useState(blank);
+  const [done, setDone] = useState<Shipment | null>(null);
+  const [pkgs, setPkgs] = useState<PkgRow[]>([newPkgRow(1)]);
+  const updatePkg = (id: number, patch: Partial<PkgRow>) => setPkgs((l) => l.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  const addPkg = () => setPkgs((l) => (l.length >= 50 ? l : [...l, newPkgRow(Math.max(...l.map((p) => p.id)) + 1)]));
+  const removePkg = (id: number) => setPkgs((l) => (l.length > 1 ? l.filter((p) => p.id !== id) : l));
+  const packages = pkgs.map(toPackage);
+
+  const selectedRate = rates.find((r) => r.id === form.rateId);
+  const originCities = getCitiesForCountry(form.originCountry);
+  const destinationCities = getCitiesForCountry(form.destinationCountry);
+  const pricing = calcPrice(packages, form.service, selectedRate);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setSubmitErr("");
+    try {
+    const s = await createShipment({
+      clientName: form.clientName,
+      clientEmail: form.clientEmail,
+      clientPhone: form.clientPhone,
+      origin: `${form.originCity}, ${countryName(form.originCountry)}`,
+      destination: `${form.destinationCity}, ${countryName(form.destinationCountry)}`,
+      service: form.service,
+      weight: packages[0].weight,
+      quantity: packages[0].quantity,
+      dimensions: packages[0].dimensions,
+      packages,
+      cargoDesc: form.cargoDesc,
+      eta: form.eta,
+      location: form.location,
+      estimatedPrice: pricing.total,
+    });
+    setDone(s);
+    onCreated(s);
+    } catch (err) {
+      setSubmitErr(err instanceof Error ? err.message : "Could not register shipment.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (done) return (
+    <div className="text-center py-10">
+      <div className="w-14 h-14 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] text-3xl mx-auto mb-4">✓</div>
+      <h3 className="serif text-xl text-[#0B1929] mb-1">Shipment Registered</h3>
+      <p className="text-[#4a5568] text-sm mb-4">Share this reference number with the client.</p>
+      <div className="inline-block bg-[#0B1929] px-6 py-3 mb-5">
+        <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-1">Tracking Reference</div>
+        <div className="mono text-white text-xl font-bold tracking-wider">{done.ref}</div>
+      </div>
+      <div className="bg-[#F5F0E8] border border-[#d4cbbf] p-4 text-left max-w-xs mx-auto text-sm space-y-1.5 mb-6">
+        <div className="flex justify-between"><span className="text-[#4a5568]">Client</span><span className="text-[#0B1929] font-medium">{done.clientName}</span></div>
+        <div className="flex justify-between"><span className="text-[#4a5568]">Route</span><span className="text-[#0B1929]">{done.origin} → {done.destination}</span></div>
+        <div className="flex justify-between"><span className="text-[#4a5568]">Total Est.</span><span className="text-[#C9A84C] font-bold">{fmt(done.estimatedPrice)}</span></div>
+      </div>
+      <button onClick={() => { setDone(null); setForm({ ...blank, rateId: rates[0]?.id ?? "" }); setPkgs([newPkgRow(1)]); }} className="btn-gold px-6 py-2.5 text-sm rounded-sm">
+        Register Another
+      </button>
+    </div>
+  );
+
+  return (
+    <form onSubmit={handleSubmit} className="space-y-6">
+      {/* Client */}
+      <div>
+        <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3">Client Details</div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Full Name *</label>
+            <input required value={form.clientName} onChange={(e) => setForm({ ...form, clientName: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="Client full name" />
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Email *</label>
+            <input required type="email" value={form.clientEmail} onChange={(e) => setForm({ ...form, clientEmail: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="client@email.com" />
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Phone *</label>
+            <input required value={form.clientPhone} onChange={(e) => setForm({ ...form, clientPhone: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="+234 ..." />
+          </div>
+        </div>
+      </div>
+
+      {/* Route & Service */}
+      <div>
+        <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3">Shipment Route</div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Origin Country *</label>
+            <select
+              value={form.originCountry}
+              onChange={(e) => setForm({ ...form, originCountry: e.target.value, originCity: "" })}
+              className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white"
+            >
+              {COUNTRIES.map((c) => (
+                <option key={c.code} value={c.code}>{c.name}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Origin City *</label>
+            {originCities ? (
+              <select
+                required
+                value={form.originCity}
+                onChange={(e) => setForm({ ...form, originCity: e.target.value })}
+                className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white"
+              >
+                <option value="" disabled>Select city</option>
+                {originCities.map((city) => (
+                  <option key={city} value={city}>{city}</option>
+                ))}
+              </select>
+            ) : (
+              <input required value={form.originCity} onChange={(e) => setForm({ ...form, originCity: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="Enter city" />
+            )}
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Destination Country *</label>
+            <select
+              value={form.destinationCountry}
+              onChange={(e) => setForm({ ...form, destinationCountry: e.target.value, destinationCity: "" })}
+              className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white"
+            >
+              <option value="" disabled>Select country</option>
+              {COUNTRIES.map((c) => (
+                <option key={c.code} value={c.code}>{c.name}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Destination City *</label>
+            {destinationCities ? (
+              <select
+                required
+                value={form.destinationCity}
+                onChange={(e) => setForm({ ...form, destinationCity: e.target.value })}
+                className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white"
+              >
+                <option value="" disabled>Select city</option>
+                {destinationCities.map((city) => (
+                  <option key={city} value={city}>{city}</option>
+                ))}
+              </select>
+            ) : (
+              <input required value={form.destinationCity} onChange={(e) => setForm({ ...form, destinationCity: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="Enter city" />
+            )}
+          </div>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Service *</label>
+            <select value={form.service} onChange={(e) => setForm({ ...form, service: e.target.value as Shipment["service"] })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white">
+              <option>Air Freight</option>
+              <option>Sea Freight</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Rate / Route</label>
+            <select value={form.rateId} onChange={(e) => setForm({ ...form, rateId: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white">
+              {rates.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.route} (₦{(form.service === "Air Freight" ? r.air : r.sea).toLocaleString()}/kg)
+                </option>
+              ))}
+              <option value="">Custom / Not Listed</option>
+            </select>
+          </div>
+          <div>
+            {/* ── ETA fix: store raw YYYY-MM-DD in etaRaw, format separately ── */}
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Est. Arrival (ETA)</label>
+            <input
+              type="date"
+              value={form.etaRaw}
+              onChange={(e) => {
+                const raw = e.target.value; // "2026-09-20"
+                const formatted = raw
+                  ? new Date(raw + "T00:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
+                  : "";
+                setForm({ ...form, etaRaw: raw, eta: formatted });
+              }}
+              min={new Date().toISOString().split("T")[0]}
+              className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white"
+            />
+            {form.eta && <div className="text-[#C9A84C] text-xs mt-1 mono">{form.eta}</div>}
+          </div>
+        </div>
+      </div>
+
+      {/* Cargo */}
+      <div>
+        <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3">Packages / Parcels</div>
+        <div className="space-y-3 mb-4">
+          {pkgs.map((p, i) => (
+            <div key={p.id} className="border border-[#d4cbbf] bg-[#F5F0E8]/60 p-4">
+              <div className="flex items-center justify-between gap-3 mb-3">
+                <div className="flex items-center gap-2 flex-1 min-w-0">
+                  <span className="mono text-xs text-[#C9A84C] font-bold flex-shrink-0">#{i + 1}</span>
+                  <input
+                    value={p.label}
+                    onChange={(e) => updatePkg(p.id, { label: e.target.value })}
+                    className="flex-1 min-w-0 px-2 py-1 border border-transparent hover:border-[#d4cbbf] focus:border-[#d4cbbf] bg-transparent text-sm text-[#0B1929]"
+                    placeholder="Package name (optional, e.g. Carton, Pallet)"
+                    aria-label={`Package ${i + 1} name`}
+                  />
+                </div>
+                {pkgs.length > 1 && (
+                  <button type="button" onClick={() => removePkg(p.id)} className="text-xs text-red-500 hover:underline flex-shrink-0">Remove</button>
+                )}
+              </div>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <div>
+                  <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Weight per item (kg) *</label>
+                  <input required type="number" min="0.1" step="0.01" value={p.weight} onChange={(e) => updatePkg(p.id, { weight: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="0.00" />
+                </div>
+                <div>
+                  <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Quantity (pcs) *</label>
+                  <input required type="number" min="1" value={p.quantity} onChange={(e) => updatePkg(p.id, { quantity: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" />
+                </div>
+                <div className="md:col-span-2 col-span-2">
+                  <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Dimensions — L × W × H (cm)</label>
+                  <div className="flex gap-2">
+                    {(["l", "w", "h"] as const).map((k) => (
+                      <input key={k} type="number" min="0" step="0.1" value={p[k]} onChange={(e) => updatePkg(p.id, { [k]: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder={k.toUpperCase()} aria-label={`Package ${i + 1} ${k.toUpperCase()}`} />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <button type="button" onClick={addPkg} disabled={pkgs.length >= 50} className="text-sm px-4 py-2 border border-dashed border-[#C9A84C] text-[#0B1929] hover:bg-[#C9A84C]/10 disabled:opacity-40">
+              + Add another package
+            </button>
+            <span className="text-xs text-[#4a5568] mono">
+              {pkgs.length} type{pkgs.length > 1 ? "s" : ""} · {pricing.pieces} piece{pricing.pieces > 1 ? "s" : ""} · {pricing.actualKg} kg
+            </span>
+          </div>
+        </div>
+        <div className="mb-4">
+          <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Cargo Description *</label>
+          <textarea
+            required
+            rows={3}
+            value={form.cargoDesc}
+            onChange={(e) => setForm({ ...form, cargoDesc: e.target.value })}
+            className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm resize-none"
+            placeholder="Contents, packaging type, hazardous material declarations..."
+          />
+        </div>
+        <div>
+          <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Current Location *</label>
+          <input required value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="e.g. HGG Warehouse, Lagos" />
+        </div>
+      </div>
+
+      {/* Live Price Panel */}
+      <div className="bg-[#0B1929] p-5">
+        <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-4">Price Estimate (live)</div>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-4">
+          {[
+            ["Total Actual Weight", `${pricing.actualKg} kg`],
+            ["Total Volumetric", `${pricing.volKg} kg`],
+            ["Chargeable Weight", `${pricing.chargeableKg} kg`],
+            ["Rate per kg", selectedRate ? fmt(pricing.unitPrice) : "—"],
+          ].map(([l, v]) => (
+            <div key={l as string}>
+              <div className="text-white/40 text-xs mb-1">{l as string}</div>
+              <div className="text-white mono font-medium">{v as string}</div>
+            </div>
+          ))}
+        </div>
+        <div className="border-t border-white/10 pt-4 space-y-1.5">
+          {[
+            ["Freight Subtotal", fmt(pricing.subtotal)],
+            ["VAT (7.5%)", fmt(pricing.vat)],
+          ].map(([l, v]) => (
+            <div key={l as string} className="flex justify-between text-sm">
+              <span className="text-white/50">{l as string}</span>
+              <span className="text-white mono">{v as string}</span>
+            </div>
+          ))}
+          <div className="flex justify-between text-base font-bold pt-2 border-t border-white/10">
+            <span className="text-white">Total Estimated</span>
+            <span className="text-[#C9A84C] mono text-lg">{fmt(pricing.total)}</span>
+          </div>
+        </div>
+        {pricing.volKg > pricing.actualKg && (
+          <p className="text-[#C9A84C]/70 text-xs mt-3">
+            ⚠ Volumetric weight exceeds actual weight — chargeable weight is based on dimensions.
+          </p>
+        )}
+        {!selectedRate && (
+          <p className="text-white/40 text-xs mt-2">Select a rate/route above to calculate pricing.</p>
+        )}
+      </div>
+
+      {submitErr && <p className="text-red-500 text-sm">{submitErr}</p>}
+      <button type="submit" disabled={submitting} className="btn-gold px-8 py-3 text-sm rounded-sm disabled:opacity-60">
+        {submitting ? "Registering…" : "Register Shipment & Generate Reference"}
+      </button>
+    </form>
+  );
+}
+
+// ─── Status Editor ────────────────────────────────────────────────────────────
+
+function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSaved: () => void; onClose: () => void }) {
+  const [steps, setSteps] = useState<ShipmentStep[]>(shipment.steps);
+  const [status, setStatus] = useState(shipment.status);
+  const [location, setLocation] = useState(shipment.location);
+  const [eta, setEta] = useState(shipment.eta);
+  const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveErr, setSaveErr] = useState("");
+
+  const today = new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+
+  const toggleStep = (i: number) => {
+    const updated = steps.map((s, idx) => {
+      if (idx === i) return { ...s, done: !s.done, date: !s.done ? today : "—" };
+      return s;
+    });
+    setSteps(updated);
+    const lastDone = [...updated].reverse().find((s) => s.done);
+    if (lastDone) setStatus(lastDone.label);
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    setSaveErr("");
+    try {
+      await updateShipment(shipment.ref, { steps, status, location, eta });
+      setSaved(true);
+      setTimeout(() => { setSaved(false); onSaved(); onClose(); }, 900);
+    } catch (e) {
+      setSaveErr(e instanceof Error ? e.message : "Could not save changes.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[200] bg-[#0B1929]/80 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-white w-full max-w-xl max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-6 py-4 border-b border-[#d4cbbf] sticky top-0 bg-white z-10">
+          <div>
+            <div className="serif text-lg text-[#0B1929]">Update Shipment</div>
+            <div className="mono text-[#C9A84C] text-xs">{shipment.ref}</div>
+          </div>
+          <button onClick={onClose} className="text-2xl text-[#4a5568] leading-none">&times;</button>
+        </div>
+        <div className="p-6 space-y-5">
+          <div className="bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-3 text-sm">
+            <span className="text-[#4a5568]">Client: </span>
+            <strong className="text-[#0B1929]">{shipment.clientName}</strong>
+            <span className="text-[#4a5568] ml-3">{shipment.origin} → {shipment.destination}</span>
+            <div className="text-xs text-[#4a5568] mt-1">
+              {getPackages(shipment).map((p, i) => <div key={i} className="mono">{describePackage(p, i)}</div>)}
+            </div>
+            {(shipment.createdBy || shipment.updatedBy) && (
+              <div className="text-xs text-[#4a5568] mt-1">
+                {shipment.createdBy && <>Registered by <strong>{shipment.createdBy}</strong></>}
+                {shipment.updatedBy && <> · Last updated by <strong>{shipment.updatedBy}</strong>{shipment.updatedAt && ` on ${new Date(shipment.updatedAt).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}`}</>}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <div className="text-xs text-[#C9A84C] tracking-widest uppercase font-medium mb-3">Journey Steps</div>
+            <div className="space-y-2">
+              {steps.map((s, i) => (
+                <label key={s.label} className="flex items-center gap-3 cursor-pointer">
+                  <div
+                    onClick={() => toggleStep(i)}
+                    className={`w-6 h-6 flex-shrink-0 flex items-center justify-center border transition-colors cursor-pointer ${s.done ? "bg-[#C9A84C] border-[#C9A84C] text-[#0B1929]" : "border-[#d4cbbf] hover:border-[#C9A84C]"}`}
+                  >
+                    {s.done && <span className="text-xs font-bold">✓</span>}
+                  </div>
+                  <span className={`flex-1 text-sm ${s.done ? "text-[#0B1929] font-medium" : "text-[#4a5568]"}`}>{s.label}</span>
+                  <span className={`mono text-xs flex-shrink-0 ${s.done ? "text-[#C9A84C]" : "text-[#d4cbbf]"}`}>{s.date}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Status (shown to client) *</label>
+            <select value={status} onChange={(e) => setStatus(e.target.value)} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white">
+              {STATUS_OPTIONS.map((o) => <option key={o}>{o}</option>)}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Current Location *</label>
+            <input value={location} onChange={(e) => setLocation(e.target.value)} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" />
+          </div>
+
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">ETA</label>
+            <input value={eta} onChange={(e) => setEta(e.target.value)} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="e.g. 15 Sep 2026" />
+          </div>
+
+          {saveErr && <p className="text-red-500 text-xs">{saveErr}</p>}
+          <button onClick={handleSave} disabled={saving} className={`w-full py-3 text-sm rounded-sm font-semibold transition-colors disabled:opacity-60 ${saved ? "bg-green-500 text-white" : "btn-gold"}`}>
+            {saved ? "Saved ✓" : saving ? "Saving…" : "Save Changes"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── Shipment Table ───────────────────────────────────────────────────────────
+
+function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefresh: () => void }) {
+  const [editing, setEditing] = useState<Shipment | null>(null);
+  const [search, setSearch] = useState("");
+  const [confirmDel, setConfirmDel] = useState<string | null>(null);
+
+  const filtered = shipments.filter((s) =>
+    s.ref.toLowerCase().includes(search.toLowerCase()) ||
+    s.clientName.toLowerCase().includes(search.toLowerCase()) ||
+    s.destination.toLowerCase().includes(search.toLowerCase())
+  );
+
+  const handleDelete = async (ref: string) => {
+    try {
+      await deleteShipment(ref);
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "Could not delete shipment.");
+    }
+    setConfirmDel(null);
+    onRefresh();
+  };
+
+  const getColor = (s: string) =>
+    s === "Delivered" ? "bg-green-100 text-green-700" :
+    s === "On Hold" ? "bg-red-100 text-red-700" :
+    s === "Out for Delivery" || s === "Awaiting Pickup" ? "bg-purple-100 text-purple-700" :
+    s.includes("Transit") || s.includes("Departed") ? "bg-blue-100 text-blue-700" :
+    "bg-[#F5F0E8] text-[#4a5568]";
+
+  return (
+    <>
+      <div className="mb-4">
+        <input value={search} onChange={(e) => setSearch(e.target.value)} className="px-4 py-2.5 border border-[#d4cbbf] text-sm rounded-sm w-full md:w-72" placeholder="Search by ref, client, or destination…" />
+      </div>
+      {filtered.length === 0 ? (
+        <div className="text-center py-16 text-[#4a5568] text-sm">
+          <div className="text-4xl mb-3">📦</div>
+          {search ? "No matching shipments." : "No shipments registered yet."}
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[900px] text-sm">
+            <thead>
+              <tr className="border-b border-[#d4cbbf]">
+                {["Reference", "Client", "Route", "Service", "Weight / Qty", "Est. Price", "Status", "ETA", "Actions"].map((h) => (
+                  <th key={h} className="text-left text-[#4a5568] text-xs tracking-widest uppercase pb-3 font-medium pr-3">{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((s) => (
+                <tr key={s.ref} className="border-b border-[#d4cbbf]/40 hover:bg-[#F5F0E8] transition-colors">
+                  <td className="py-3 pr-3 mono text-[#C9A84C] font-medium">{s.ref}</td>
+                  <td className="py-3 pr-3">
+                    <div className="text-[#0B1929] font-medium">{s.clientName}</div>
+                    <div className="text-[#4a5568] text-xs">{s.clientPhone}</div>
+                  </td>
+                  <td className="py-3 pr-3 text-[#4a5568] text-xs">
+                    <div>{s.origin}</div><div>→ {s.destination}</div>
+                  </td>
+                  <td className="py-3 pr-3 text-[#4a5568] text-xs">{s.service}</td>
+                  <td className="py-3 pr-3 mono text-[#0B1929] text-xs">
+                    {(() => {
+                      const pk = getPackages(s);
+                      const t = packageTotals(pk, s.service);
+                      return pk.length > 1 ? (
+                        <>
+                          <div>{t.actualKg.toFixed(1)}kg total</div>
+                          <div className="text-[#4a5568]">{pk.length} packages · {t.pieces} pcs</div>
+                        </>
+                      ) : (
+                        <>
+                          <div>{pk[0].weight}kg × {pk[0].quantity}</div>
+                          {pk[0].dimensions.l > 0 && (
+                            <div className="text-[#4a5568]">{pk[0].dimensions.l}×{pk[0].dimensions.w}×{pk[0].dimensions.h}cm</div>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </td>
+                  <td className="py-3 pr-3 mono text-[#C9A84C] font-semibold">{s.estimatedPrice ? fmt(s.estimatedPrice) : "—"}</td>
+                  <td className="py-3 pr-3">
+                    <span className={`px-2 py-1 text-xs rounded-sm font-medium ${getColor(s.status)}`}>{s.status}</span>
+                  </td>
+                  <td className="py-3 pr-3 text-[#4a5568] text-xs mono">{s.eta || "—"}</td>
+                  <td className="py-3">
+                    <div className="flex gap-2">
+                      <button onClick={() => setEditing(s)} className="text-xs px-3 py-1.5 bg-[#0B1929] text-white hover:bg-[#122138] transition-colors">Update</button>
+                      <button onClick={() => setConfirmDel(s.ref)} className="text-xs px-3 py-1.5 border border-red-200 text-red-500 hover:bg-red-50 transition-colors">Delete</button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {editing && <StatusEditor shipment={editing} onSaved={onRefresh} onClose={() => setEditing(null)} />}
+      {confirmDel && (
+        <div className="fixed inset-0 z-[300] bg-[#0B1929]/80 flex items-center justify-center p-4">
+          <div className="bg-white p-6 max-w-sm w-full">
+            <h3 className="serif text-lg text-[#0B1929] mb-2">Delete Shipment?</h3>
+            <p className="text-[#4a5568] text-sm mb-5">
+              This will permanently remove <strong className="mono text-[#C9A84C]">{confirmDel}</strong>. Clients will no longer be able to track it.
+            </p>
+            <div className="flex gap-3">
+              <button onClick={() => setConfirmDel(null)} className="flex-1 border border-[#d4cbbf] text-[#0B1929] py-2.5 text-sm hover:bg-[#F5F0E8] transition-colors">Cancel</button>
+              <button onClick={() => handleDelete(confirmDel)} className="flex-1 bg-red-500 text-white py-2.5 text-sm hover:bg-red-600 transition-colors">Delete</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+// ─── Rates Manager ────────────────────────────────────────────────────────────
+
+function RatesManager() {
+  const [rates, setRates] = useState<ShippingRate[]>([]);
+  const [err, setErr] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editVals, setEditVals] = useState<Partial<ShippingRate>>({});
+  const [adding, setAdding] = useState(false);
+  const [newRow, setNewRow] = useState({ route: "", air: "", sea: "", minKg: "5" });
+  const [saved, setSaved] = useState<string | null>(null);
+
+  const refresh = useCallback(() => {
+    setLoading(true);
+    loadRates()
+      .then((r) => { setRates(r); setErr(""); })
+      .catch((e) => setErr(e instanceof Error ? e.message : "Could not load rates."))
+      .finally(() => setLoading(false));
+  }, []);
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const persist = async (list: ShippingRate[]) => {
+    try {
+      setRates(await saveRates(list));
+      setErr("");
+      return true;
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not save rates.");
+      return false;
+    }
+  };
+
+  const startEdit = (r: ShippingRate) => {
+    setEditing(r.id);
+    setEditVals({ route: r.route, air: r.air, sea: r.sea, minKg: r.minKg });
+  };
+
+  const commitEdit = async (id: string) => {
+    const updated = {
+      route: String(editVals.route ?? ""),
+      air: parseFloat(String(editVals.air)) || 0,
+      sea: parseFloat(String(editVals.sea)) || 0,
+      minKg: parseFloat(String(editVals.minKg)) || 0,
+    };
+    const ok = await persist(rates.map((r) => (r.id === id ? { ...r, ...updated } : r)));
+    if (!ok) return;
+    setSaved(id);
+    setTimeout(() => setSaved(null), 1500);
+    setEditing(null);
+  };
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ok = await persist([
+      ...rates,
+      {
+        id: Date.now().toString(),
+        route: newRow.route,
+        air: parseFloat(newRow.air) || 0,
+        sea: parseFloat(newRow.sea) || 0,
+        minKg: parseFloat(newRow.minKg) || 5,
+      },
+    ]);
+    if (!ok) return;
+    setNewRow({ route: "", air: "", sea: "", minKg: "5" });
+    setAdding(false);
+  };
+
+  const handleDelete = (id: string) => { persist(rates.filter((r) => r.id !== id)); };
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-6">
+        <div>
+          <h1 className="serif text-3xl text-[#0B1929]">Shipping Rates</h1>
+          <p className="text-[#4a5568] text-sm mt-1">Changes here update the rates shown on the public website immediately.</p>
+        </div>
+        <button onClick={() => setAdding(!adding)} className="btn-gold px-5 py-2.5 text-sm rounded-sm">
+          {adding ? "Cancel" : "+ Add Route"}
+        </button>
+      </div>
+
+      {/* Add row */}
+      {adding && (
+        <form onSubmit={handleAdd} className="bg-white border border-[#C9A84C] p-5 mb-5 grid grid-cols-2 md:grid-cols-5 gap-3 items-end">
+          <div className="md:col-span-2">
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Route</label>
+            <input required value={newRow.route} onChange={(e) => setNewRow({ ...newRow, route: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="Nigeria → Country" />
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Air (₦/kg)</label>
+            <input required type="number" step="0.01" value={newRow.air} onChange={(e) => setNewRow({ ...newRow, air: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="0.00" />
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Sea (₦/kg)</label>
+            <input required type="number" step="0.01" value={newRow.sea} onChange={(e) => setNewRow({ ...newRow, sea: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="0.00" />
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Min. kg</label>
+            <input type="number" value={newRow.minKg} onChange={(e) => setNewRow({ ...newRow, minKg: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" />
+          </div>
+          <div className="md:col-span-5 flex gap-3">
+            <button type="submit" className="btn-gold px-6 py-2.5 text-sm rounded-sm">Add Route</button>
+            <button type="button" onClick={() => setAdding(false)} className="btn-outline px-6 py-2.5 text-sm rounded-sm">Cancel</button>
+          </div>
+        </form>
+      )}
+
+      <div className="bg-white border border-[#d4cbbf] overflow-x-auto">
+        <table className="w-full min-w-[600px] text-sm">
+          <thead>
+            <tr className="border-b border-[#d4cbbf] bg-[#F5F0E8]">
+              {["Route", "Air Freight (₦/kg)", "Sea Freight (₦/kg)", "Min. Weight (kg)", "Actions"].map((h) => (
+                <th key={h} className="text-left text-[#4a5568] text-xs tracking-widest uppercase px-5 py-3 font-medium">{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rates.map((r) => (
+              <tr key={r.id} className="border-b border-[#d4cbbf]/40 hover:bg-[#F5F0E8]/50 transition-colors">
+                {editing === r.id ? (
+                  <>
+                    <td className="px-5 py-3">
+                      <input value={String(editVals.route ?? "")} onChange={(e) => setEditVals({ ...editVals, route: e.target.value })} className="w-full px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm" />
+                    </td>
+                    <td className="px-5 py-3">
+                      <input type="number" step="0.01" value={String(editVals.air ?? "")} onChange={(e) => setEditVals({ ...editVals, air: parseFloat(e.target.value) })} className="w-24 px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm mono" />
+                    </td>
+                    <td className="px-5 py-3">
+                      <input type="number" step="0.01" value={String(editVals.sea ?? "")} onChange={(e) => setEditVals({ ...editVals, sea: parseFloat(e.target.value) })} className="w-24 px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm mono" />
+                    </td>
+                    <td className="px-5 py-3">
+                      <input type="number" value={String(editVals.minKg ?? "")} onChange={(e) => setEditVals({ ...editVals, minKg: parseFloat(e.target.value) })} className="w-20 px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm mono" />
+                    </td>
+                    <td className="px-5 py-3">
+                      <div className="flex gap-2">
+                        <button onClick={() => commitEdit(r.id)} className="text-xs px-3 py-1.5 bg-green-500 text-white hover:bg-green-600 transition-colors">Save</button>
+                        <button onClick={() => setEditing(null)} className="text-xs px-3 py-1.5 border border-[#d4cbbf] text-[#4a5568] hover:bg-[#F5F0E8] transition-colors">Cancel</button>
+                      </div>
+                    </td>
+                  </>
+                ) : (
+                  <>
+                    <td className="px-5 py-3 text-[#0B1929] font-medium">{r.route}</td>
+                    <td className="px-5 py-3 mono text-[#C9A84C] font-semibold">₦{r.air.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                    <td className="px-5 py-3 mono text-[#C9A84C] font-semibold">₦{r.sea.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                    <td className="px-5 py-3 mono text-[#4a5568]">{r.minKg} kg</td>
+                    <td className="px-5 py-3">
+                      <div className="flex gap-2">
+                        <button onClick={() => startEdit(r)} className="text-xs px-3 py-1.5 bg-[#0B1929] text-white hover:bg-[#122138] transition-colors">Edit</button>
+                        <button onClick={() => handleDelete(r.id)} className="text-xs px-3 py-1.5 border border-red-200 text-red-500 hover:bg-red-50 transition-colors">Delete</button>
+                      </div>
+                    </td>
+                  </>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {err && <div className="bg-red-50 border border-red-200 text-red-600 text-sm px-4 py-3 mt-4">{err}</div>}
+        {loading && rates.length === 0 && (
+          <div className="text-center py-10 text-[#4a5568] text-sm">Loading rates…</div>
+        )}
+        {!loading && rates.length === 0 && (
+          <div className="text-center py-10 text-[#4a5568] text-sm">No rates defined. Add a route above.</div>
+        )}
+      </div>
+
+      <div className="mt-4 bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-3 text-xs text-[#4a5568]">
+        💡 <strong>Note:</strong> Rates are saved to the database as soon as you confirm an edit. The public Shipping Rates page will reflect your changes the next time it loads. Volumetric weight uses air divisor 5000, sea divisor 1000 (cm³ ÷ divisor = volumetric kg).
+      </div>
+    </div>
+  );
+}
+
+// ─── Dashboard Stats ──────────────────────────────────────────────────────────
+
+function DashboardStats({ shipments }: { shipments: Shipment[] }) {
+  const total = shipments.length;
+  const inTransit = shipments.filter((s) => s.status.toLowerCase().includes("transit") || s.status.toLowerCase().includes("departed")).length;
+  const delivered = shipments.filter((s) => s.status === "Delivered").length;
+  const onHold = shipments.filter((s) => s.status === "On Hold").length;
+
+  return (
+    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
+      {[
+        { label: "Total Shipments", value: total, color: "text-[#0B1929]" },
+        { label: "In Transit", value: inTransit, color: "text-blue-600" },
+        { label: "Delivered", value: delivered, color: "text-green-600" },
+        { label: "On Hold", value: onHold, color: "text-red-500" },
+      ].map((s) => (
+        <div key={s.label} className="bg-white border border-[#d4cbbf] p-5">
+          <div className={`serif text-3xl font-bold mb-1 ${s.color}`}>{s.value}</div>
+          <div className="text-[#4a5568] text-xs tracking-wide uppercase">{s.label}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ─── Change My Password ──────────────────────────────────────────────────────
+
+function ChangePasswordModal({ onClose }: { onClose: () => void }) {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (next !== confirm) { setErr("New passwords don't match."); return; }
+    setBusy(true);
+    setErr("");
+    try {
+      await changeMyPassword(current, next);
+      setDone(true);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not change password.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const input = "w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm";
+  return (
+    <div className="fixed inset-0 z-[200] bg-[#0B1929]/80 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
+      <div className="bg-white w-full max-w-sm p-6" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between mb-5">
+          <div className="serif text-lg text-[#0B1929]">Change My Password</div>
+          <button onClick={onClose} className="text-2xl text-[#4a5568] leading-none">&times;</button>
+        </div>
+        {done ? (
+          <div className="text-center py-4">
+            <p className="text-[#0B1929] text-sm mb-1 font-medium">Password changed.</p>
+            <p className="text-[#4a5568] text-xs mb-5">You've been signed out on any other devices.</p>
+            <button onClick={onClose} className="btn-gold px-6 py-2.5 text-sm rounded-sm">Done</button>
+          </div>
+        ) : (
+          <form onSubmit={submit} className="space-y-3">
+            <input required type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} className={input} placeholder="Current password" />
+            <input required type="password" autoComplete="new-password" minLength={8} value={next} onChange={(e) => setNext(e.target.value)} className={input} placeholder="New password (min. 8 characters)" />
+            <input required type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} className={input} placeholder="Confirm new password" />
+            {err && <p className="text-red-500 text-xs">{err}</p>}
+            <button type="submit" disabled={busy} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">{busy ? "Saving…" : "Change Password"}</button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Staff Manager (owners only) ─────────────────────────────────────────────
+
+function fmtDateTime(iso?: string) {
+  if (!iso) return "Never";
+  return new Date(iso).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+function StaffManager({ me }: { me: StaffUser }) {
+  const [staff, setStaff] = useState<StaffAccount[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+  const [notice, setNotice] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState({ name: "", username: "", password: "", role: "staff" as Role });
+  const [busy, setBusy] = useState(false);
+  const [resetFor, setResetFor] = useState<string | null>(null);
+  const [resetPw, setResetPw] = useState("");
+  const [confirmDel, setConfirmDel] = useState<string | null>(null);
+
+  const refresh = useCallback(() => {
+    setLoading(true);
+    loadStaff()
+      .then((l) => { setStaff(l); setErr(""); })
+      .catch((e) => setErr(e instanceof Error ? e.message : "Could not load staff."))
+      .finally(() => setLoading(false));
+  }, []);
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const run = async (fn: () => Promise<unknown>, success: string) => {
+    setBusy(true);
+    setErr("");
+    setNotice("");
+    try {
+      await fn();
+      setNotice(success);
+      refresh();
+      return true;
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Something went wrong.");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAdd = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ok = await run(() => createStaff({ ...form, username: form.username.trim().toLowerCase() }), `Account created for ${form.name}. Give them their username and password.`);
+    if (ok) { setForm({ name: "", username: "", password: "", role: "staff" }); setAdding(false); }
+  };
+
+  const input = "w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm";
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-6 gap-4 flex-wrap">
+        <div>
+          <h1 className="serif text-3xl text-[#0B1929]">Staff Accounts</h1>
+          <p className="text-[#4a5568] text-sm mt-1">Each person signs in with their own username and password.</p>
+        </div>
+        <button onClick={() => setAdding(!adding)} className="btn-gold px-5 py-2.5 text-sm rounded-sm">
+          {adding ? "Cancel" : "+ Add Staff"}
+        </button>
+      </div>
+
+      {adding && (
+        <form onSubmit={handleAdd} className="bg-white border border-[#C9A84C] p-5 mb-5 grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+          <div className="md:col-span-1">
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Full Name *</label>
+            <input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className={input} placeholder="e.g. Amaka Obi" />
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Username *</label>
+            <input required autoCapitalize="none" pattern="[a-zA-Z0-9._\-]{3,32}" title="3–32 letters, numbers, dot, dash or underscore" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} className={`${input} mono`} placeholder="amaka" />
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Password *</label>
+            <input required minLength={8} type="text" autoComplete="off" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} className={`${input} mono`} placeholder="min. 8 characters" />
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Role</label>
+            <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })} className={`${input} bg-white`}>
+              <option value="staff">Staff</option>
+              <option value="owner">Owner (can manage staff)</option>
+            </select>
+          </div>
+          <button type="submit" disabled={busy} className="btn-gold px-6 py-2.5 text-sm rounded-sm disabled:opacity-60">Create Account</button>
+        </form>
+      )}
+
+      {notice && <div className="bg-green-50 border border-green-200 text-green-700 text-sm px-4 py-3 mb-4">{notice}</div>}
+      {err && <div className="bg-red-50 border border-red-200 text-red-600 text-sm px-4 py-3 mb-4">{err}</div>}
+
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[720px] text-sm">
+          <thead>
+            <tr className="border-b border-[#d4cbbf] text-left text-xs text-[#4a5568] uppercase tracking-wide">
+              <th className="pb-3 pr-3 font-medium">Name</th>
+              <th className="pb-3 pr-3 font-medium">Username</th>
+              <th className="pb-3 pr-3 font-medium">Role</th>
+              <th className="pb-3 pr-3 font-medium">Status</th>
+              <th className="pb-3 pr-3 font-medium">Last Sign-In</th>
+              <th className="pb-3 font-medium">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {staff.map((a) => {
+              const self = a.username === me.username;
+              return (
+                <tr key={a.username} className="border-b border-[#d4cbbf]/50 align-top">
+                  <td className="py-3 pr-3 text-[#0B1929] font-medium">{a.name}{self && <span className="text-[#C9A84C] text-xs ml-1">(you)</span>}</td>
+                  <td className="py-3 pr-3 mono text-[#0B1929]">{a.username}</td>
+                  <td className="py-3 pr-3">
+                    <select
+                      disabled={self || busy}
+                      value={a.role}
+                      onChange={(e) => run(() => updateStaff(a.username, { role: e.target.value as Role }), `${a.name} is now ${e.target.value === "owner" ? "an owner" : "staff"}.`)}
+                      className="px-2 py-1 border border-[#d4cbbf] text-xs bg-white disabled:opacity-60"
+                    >
+                      <option value="staff">Staff</option>
+                      <option value="owner">Owner</option>
+                    </select>
+                  </td>
+                  <td className="py-3 pr-3">
+                    <span className={`px-2 py-1 text-xs rounded-sm font-medium ${a.active ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>{a.active ? "Active" : "Deactivated"}</span>
+                  </td>
+                  <td className="py-3 pr-3 text-xs text-[#4a5568] mono">{fmtDateTime(a.lastLoginAt)}</td>
+                  <td className="py-3">
+                    {resetFor === a.username ? (
+                      <form
+                        className="flex gap-2"
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          const ok = await run(() => updateStaff(a.username, { password: resetPw }), `Password reset for ${a.name}. They've been signed out everywhere.`);
+                          if (ok) { setResetFor(null); setResetPw(""); }
+                        }}
+                      >
+                        <input required minLength={8} autoFocus value={resetPw} onChange={(e) => setResetPw(e.target.value)} className="px-2 py-1 border border-[#d4cbbf] text-xs mono w-36" placeholder="new password" />
+                        <button type="submit" disabled={busy} className="text-xs px-2 py-1 bg-[#0B1929] text-white">Save</button>
+                        <button type="button" onClick={() => { setResetFor(null); setResetPw(""); }} className="text-xs px-2 py-1 border border-[#d4cbbf]">Cancel</button>
+                      </form>
+                    ) : confirmDel === a.username ? (
+                      <div className="flex gap-2 items-center">
+                        <span className="text-xs text-red-600">Delete {a.username}?</span>
+                        <button onClick={async () => { await run(() => deleteStaff(a.username), `${a.name}'s account was deleted.`); setConfirmDel(null); }} className="text-xs px-2 py-1 bg-red-500 text-white">Yes</button>
+                        <button onClick={() => setConfirmDel(null)} className="text-xs px-2 py-1 border border-[#d4cbbf]">No</button>
+                      </div>
+                    ) : (
+                      <div className="flex gap-2 flex-wrap">
+                        <button onClick={() => setResetFor(a.username)} className="text-xs px-3 py-1.5 bg-[#0B1929] text-white hover:bg-[#122138]">Reset Password</button>
+                        {!self && (
+                          <>
+                            <button
+                              onClick={() => run(() => updateStaff(a.username, { active: !a.active }), a.active ? `${a.name} can no longer sign in.` : `${a.name} can sign in again.`)}
+                              disabled={busy}
+                              className="text-xs px-3 py-1.5 border border-[#d4cbbf] text-[#0B1929] hover:bg-[#F5F0E8]"
+                            >
+                              {a.active ? "Deactivate" : "Reactivate"}
+                            </button>
+                            <button onClick={() => setConfirmDel(a.username)} className="text-xs px-3 py-1.5 border border-red-200 text-red-500 hover:bg-red-50">Delete</button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {loading && staff.length === 0 && <div className="text-center py-10 text-[#4a5568] text-sm">Loading staff…</div>}
+        {!loading && staff.length === 0 && (
+          <div className="text-center py-10 text-[#4a5568] text-sm">No staff accounts yet. Click <strong>+ Add Staff</strong> to create the first one.</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Shipping Enquiries (from "Make an Enquiry") ─────────────────────────────
+
+function EnquiriesInbox({ onCount }: { onCount: (n: number) => void }) {
+  const [items, setItems] = useState<SavedEnquiry[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+  const [filter, setFilter] = useState<"new" | "all">("new");
+  const [search, setSearch] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
+  const [confirmDel, setConfirmDel] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const refresh = useCallback(() => {
+    setLoading(true);
+    loadEnquiries()
+      .then((l) => { setItems(l); setErr(""); onCount(l.filter((e) => e.status !== "handled").length); })
+      .catch((e) => setErr(e instanceof Error ? e.message : "Could not load enquiries."))
+      .finally(() => setLoading(false));
+  }, [onCount]);
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const act = async (id: string, fn: () => Promise<unknown>) => {
+    setBusyId(id);
+    setErr("");
+    try { await fn(); } catch (e) { setErr(e instanceof Error ? e.message : "Something went wrong."); }
+    setBusyId(null);
+    refresh();
+  };
+
+  const newCount = items.filter((e) => e.status !== "handled").length;
+  const q = search.trim().toLowerCase();
+  const shown = items
+    .filter((e) => filter === "all" || e.status !== "handled")
+    .filter((e) => !q || [e.name, e.email, e.phone, e.details.destination, e.details.origin].some((v) => v?.toLowerCase().includes(q)));
+
+  const field = (label: string, value?: string) =>
+    value ? (
+      <div>
+        <div className="text-[11px] text-[#4a5568] uppercase tracking-wide">{label}</div>
+        <div className="text-sm text-[#0B1929] whitespace-pre-wrap">{value}</div>
+      </div>
+    ) : null;
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-6 gap-4 flex-wrap">
+        <div>
+          <h1 className="serif text-3xl text-[#0B1929]">Shipping Enquiries</h1>
+          <p className="text-[#4a5568] text-sm mt-1">Submitted by clients through “Make an Enquiry” on the website.</p>
+        </div>
+        <div className="flex gap-2 flex-wrap">
+          {(["new", "all"] as const).map((f) => (
+            <button key={f} onClick={() => setFilter(f)} className={`px-4 py-2 text-xs font-medium border ${filter === f ? "bg-[#0B1929] text-white border-[#0B1929]" : "border-[#d4cbbf] text-[#4a5568]"}`}>
+              {f === "new" ? `New (${newCount})` : `All (${items.length})`}
+            </button>
+          ))}
+          <button onClick={refresh} className="px-4 py-2 text-xs border border-[#d4cbbf] text-[#4a5568]">Refresh</button>
+        </div>
+      </div>
+
+      <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search by name, email, phone or city…" className="w-full md:w-96 px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm mb-4" />
+
+      {err && <div className="bg-red-50 border border-red-200 text-red-600 text-sm px-4 py-3 mb-4">{err}</div>}
+
+      <div className="space-y-3">
+        {shown.map((e) => {
+          const isOpen = open === e.id;
+          const isNew = e.status !== "handled";
+          const pk = e.packageList && e.packageList.length ? e.packageList : null;
+          const t = pk ? packageTotals(pk, e.details.service || "Air Freight") : null;
+          return (
+            <div key={e.id} className={`border ${isNew ? "border-[#C9A84C] bg-[#C9A84C]/5" : "border-[#d4cbbf] bg-white"}`}>
+              <button onClick={() => setOpen(isOpen ? null : e.id)} className="w-full text-left px-4 py-3 flex items-center gap-4 flex-wrap md:flex-nowrap">
+                {isNew && <span className="w-2 h-2 rounded-full bg-[#C9A84C] flex-shrink-0" aria-label="New" />}
+                <span className="text-[#0B1929] text-sm font-semibold flex-shrink-0">{e.name}</span>
+                <span className="text-[#4a5568] text-xs truncate flex-1 min-w-0">
+                  {e.details.origin || "—"} → {e.details.destination || "—"} · {e.details.service || ""}
+                  {t ? ` · ${t.pieces} pcs, ${t.actualKg.toFixed(1)}kg` : ""}
+                </span>
+                <span className="text-[#4a5568] text-xs mono flex-shrink-0">{fmtDateTime(e.createdAt)}</span>
+                <span className="text-[#C9A84C] text-xs flex-shrink-0">{isOpen ? "▲" : "▼"}</span>
+              </button>
+
+              {isOpen && (
+                <div className="px-4 pb-5 border-t border-[#d4cbbf]/60 pt-4 space-y-5">
+                  <div className="grid md:grid-cols-3 gap-4">
+                    <div>
+                      <div className="text-[11px] text-[#4a5568] uppercase tracking-wide">Email</div>
+                      <a href={`mailto:${e.email}`} className="text-sm text-[#0B1929] underline break-all">{e.email}</a>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-[#4a5568] uppercase tracking-wide">Phone</div>
+                      {e.phone ? <a href={`tel:${e.phone}`} className="text-sm text-[#0B1929] underline">{e.phone}</a> : <span className="text-sm">—</span>}
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-[#4a5568] uppercase tracking-wide">Status</div>
+                      <div className="text-sm text-[#0B1929]">{isNew ? "New" : `Handled by ${e.handledBy} · ${fmtDateTime(e.handledAt)}`}</div>
+                    </div>
+                  </div>
+
+                  <div className="grid md:grid-cols-4 gap-4">
+                    {field("Origin", e.details.origin)}
+                    {field("Destination", e.details.destination)}
+                    {field("Service", e.details.service)}
+                    {field("Preferred ship date", e.details.shipDate)}
+                  </div>
+
+                  <div>
+                    <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-2">Packages</div>
+                    {pk ? (
+                      <div className="overflow-x-auto">
+                        <table className="w-full min-w-[480px] text-sm">
+                          <thead>
+                            <tr className="border-b border-[#d4cbbf] text-left text-[11px] text-[#4a5568] uppercase tracking-wide">
+                              <th className="py-2 pr-3 font-medium">#</th>
+                              <th className="py-2 pr-3 font-medium">Package</th>
+                              <th className="py-2 pr-3 font-medium">Qty</th>
+                              <th className="py-2 pr-3 font-medium">Weight / item</th>
+                              <th className="py-2 font-medium">Dimensions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {pk.map((p, i) => (
+                              <tr key={i} className="border-b border-[#d4cbbf]/40">
+                                <td className="py-2 pr-3 mono text-[#C9A84C]">{i + 1}</td>
+                                <td className="py-2 pr-3 text-[#0B1929]">{p.label || "—"}</td>
+                                <td className="py-2 pr-3 mono">{p.quantity}</td>
+                                <td className="py-2 pr-3 mono">{p.weight} kg</td>
+                                <td className="py-2 mono">{p.dimensions.l && p.dimensions.w && p.dimensions.h ? `${p.dimensions.l} × ${p.dimensions.w} × ${p.dimensions.h} cm` : "—"}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {t && (
+                          <div className="text-xs text-[#4a5568] mono mt-2">
+                            {pk.length} type{pk.length > 1 ? "s" : ""} · {t.pieces} pcs · actual {t.actualKg.toFixed(2)}kg · volumetric {t.volKg.toFixed(2)}kg · chargeable {t.chargeableKg.toFixed(2)}kg
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="text-sm text-[#0B1929] whitespace-pre-wrap">{e.details.packages || "—"}</div>
+                    )}
+                  </div>
+
+                  <div className="grid md:grid-cols-2 gap-4">
+                    {field("Cargo description", e.details.cargo)}
+                    {field("Additional notes", e.details.notes)}
+                  </div>
+
+                  {e.details.estimate && (
+                    <div className="bg-[#0B1929] px-4 py-3 flex items-center justify-between gap-4 flex-wrap">
+                      <span className="text-white/60 text-xs uppercase tracking-wide">Estimate shown to client</span>
+                      <span className="text-[#C9A84C] mono text-sm">{e.details.estimate}</span>
+                    </div>
+                  )}
+
+                  {e.emailed === false && (
+                    <p className="text-xs text-amber-700">The email notification for this enquiry didn't send — it's only here.</p>
+                  )}
+
+                  <div className="flex gap-2 flex-wrap">
+                    <a
+                      href={`mailto:${e.email}?subject=${encodeURIComponent("Your shipping enquiry — Hamsy-G Global Logistics")}`}
+                      className="text-xs px-3 py-1.5 btn-gold"
+                    >
+                      Reply by Email
+                    </a>
+                    <button disabled={busyId === e.id} onClick={() => act(e.id, () => setEnquiryStatus(e.id, isNew ? "handled" : "new"))} className="text-xs px-3 py-1.5 bg-[#0B1929] text-white disabled:opacity-60">
+                      {isNew ? "Mark as Handled" : "Mark as New"}
+                    </button>
+                    {confirmDel === e.id ? (
+                      <>
+                        <button onClick={() => { setConfirmDel(null); act(e.id, () => deleteEnquiry(e.id)); }} className="text-xs px-3 py-1.5 bg-red-500 text-white">Confirm Delete</button>
+                        <button onClick={() => setConfirmDel(null)} className="text-xs px-3 py-1.5 border border-[#d4cbbf]">Cancel</button>
+                      </>
+                    ) : (
+                      <button onClick={() => setConfirmDel(e.id)} className="text-xs px-3 py-1.5 border border-red-200 text-red-500">Delete</button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {loading && items.length === 0 && <div className="text-center py-10 text-[#4a5568] text-sm">Loading enquiries…</div>}
+      {!loading && shown.length === 0 && (
+        <div className="text-center py-10 text-[#4a5568] text-sm">
+          {q ? "No enquiries match your search." : filter === "new" ? "No new enquiries. You're all caught up." : "No enquiries yet."}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── Admin Panel ──────────────────────────────────────────────────────────────
+
+type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "staff";
+
+export default function AdminPanel({ onExit }: { onExit: () => void }) {
+  const [authed, setAuthed] = useState(() => isLoggedIn());
+  const [me, setMe] = useState<StaffUser | null>(() => currentUser());
+  const [changingPw, setChangingPw] = useState(false);
+  const [newEnquiries, setNewEnquiries] = useState(0);
+  const [tab, setTab] = useState<Tab>("dashboard");
+  const [shipments, setShipments] = useState<Shipment[]>([]);
+  const [loadErr, setLoadErr] = useState("");
+
+  const refresh = useCallback(() => {
+    if (!isLoggedIn()) { setAuthed(false); return; }
+    loadShipments()
+      .then((list) => { setShipments(list); setLoadErr(""); })
+      .catch((e) => {
+        if (!isLoggedIn()) setAuthed(false); // token expired → back to sign-in
+        else setLoadErr(e instanceof Error ? e.message : "Could not load shipments.");
+      });
+  }, []);
+  useEffect(() => { if (authed) refresh(); }, [authed, refresh]);
+  // New-enquiry count for the tab badge and dashboard notice
+  useEffect(() => {
+    if (!authed) return;
+    loadEnquiries().then((l) => setNewEnquiries(l.filter((e) => e.status !== "handled").length)).catch(() => {});
+  }, [authed]);
+
+  const handleLogout = () => { logout(); setAuthed(false); setMe(null); setShipments([]); setTab("dashboard"); };
+
+  if (!authed || !me) return <Login onLogin={() => { setMe(currentUser()); setAuthed(true); }} />;
+
+  const tabs: { id: Tab; label: string; icon: string }[] = [
+    { id: "dashboard", label: "Dashboard", icon: "📊" },
+    { id: "register", label: "Register Shipment", icon: "➕" },
+    { id: "shipments", label: "All Shipments", icon: "📦" },
+    { id: "enquiries", label: newEnquiries > 0 ? `Enquiries (${newEnquiries})` : "Enquiries", icon: "✉️" },
+    { id: "rates", label: "Shipping Rates", icon: "💲" },
+    ...(me.role === "owner" ? [{ id: "staff" as Tab, label: "Staff Accounts", icon: "👥" }] : []),
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#F5F0E8]">
+      <div className="bg-[#0B1929] px-6 py-4 flex items-center justify-between">
+        <div className="flex items-center gap-4">
+          <div className="w-8 h-8 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] font-bold text-sm" style={{ clipPath: "polygon(50% 0%,100% 25%,100% 75%,50% 100%,0% 75%,0% 25%)" }}>H</div>
+          <div>
+            <div className="text-white text-sm font-semibold">Hamsy-G Admin Portal</div>
+            <div className="text-[#C9A84C] text-xs">Staff access only</div>
+          </div>
+        </div>
+        <div className="flex items-center gap-4">
+          <div className="text-right hidden sm:block">
+            <div className="text-white text-xs font-medium">{me.name}</div>
+            <div className="text-white/40 text-[11px] mono">{me.username} · {me.role}</div>
+          </div>
+          {me.username !== "admin" && (
+            <button onClick={() => setChangingPw(true)} className="text-white/50 text-xs hover:text-white transition-colors">Change Password</button>
+          )}
+          <button onClick={onExit} className="text-white/50 text-xs hover:text-white transition-colors">← Back to Website</button>
+          <button onClick={handleLogout} className="text-xs border border-white/20 text-white/70 px-3 py-1.5 hover:bg-white/10 transition-colors">Sign Out</button>
+        </div>
+      </div>
+
+      <div className="bg-white border-b border-[#d4cbbf] px-6 flex gap-0 overflow-x-auto">
+        {tabs.map((t) => (
+          <button key={t.id} onClick={() => setTab(t.id)} className={`px-5 py-3.5 text-sm font-medium whitespace-nowrap transition-colors border-b-2 ${tab === t.id ? "border-[#C9A84C] text-[#0B1929]" : "border-transparent text-[#4a5568] hover:text-[#0B1929]"}`}>
+            <span className="mr-1.5">{t.icon}</span>{t.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="max-w-6xl mx-auto px-6 py-8">
+        {loadErr && (
+          <div className="bg-red-50 border border-red-200 text-red-600 text-sm px-4 py-3 mb-6 flex items-center justify-between gap-4">
+            <span>{loadErr}</span>
+            <button onClick={refresh} className="text-xs underline flex-shrink-0">Retry</button>
+          </div>
+        )}
+        {tab === "dashboard" && (
+          <>
+            <h1 className="serif text-3xl text-[#0B1929] mb-6">Dashboard</h1>
+            {newEnquiries > 0 && (
+              <button onClick={() => setTab("enquiries")} className="w-full text-left mb-6 bg-[#C9A84C]/10 border border-[#C9A84C] px-5 py-4 flex items-center justify-between gap-4">
+                <span className="text-[#0B1929] text-sm">
+                  <strong>{newEnquiries} new shipping enquir{newEnquiries === 1 ? "y" : "ies"}</strong> waiting for a reply.
+                </span>
+                <span className="text-[#C9A84C] text-xs font-semibold uppercase tracking-wide">View →</span>
+              </button>
+            )}
+            <DashboardStats shipments={shipments} />
+            <div className="bg-white border border-[#d4cbbf] p-6">
+              <div className="flex items-center justify-between mb-5">
+                <h2 className="serif text-lg text-[#0B1929]">Recent Shipments</h2>
+                <button onClick={() => setTab("shipments")} className="text-[#C9A84C] text-xs hover:underline">View all →</button>
+              </div>
+              {shipments.length === 0 ? (
+                <div className="text-center py-10 text-[#4a5568] text-sm">
+                  No shipments yet. <button onClick={() => setTab("register")} className="text-[#C9A84C] hover:underline">Register the first one →</button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {shipments.slice(0, 6).map((s) => (
+                    <div key={s.ref} className="flex items-center justify-between border-b border-[#d4cbbf]/50 pb-3 gap-4">
+                      <span className="mono text-[#C9A84C] text-sm font-medium flex-shrink-0">{s.ref}</span>
+                      <span className="text-[#0B1929] text-sm flex-1 min-w-0 truncate">{s.clientName}</span>
+                      <span className="text-[#4a5568] text-xs hidden md:block">{s.origin} → {s.destination}</span>
+                      {s.estimatedPrice > 0 && <span className="mono text-[#C9A84C] text-xs font-semibold">{fmt(s.estimatedPrice)}</span>}
+                      <span className={`text-xs px-2 py-1 rounded-sm flex-shrink-0 ${s.status === "Delivered" ? "bg-green-100 text-green-700" : s.status === "On Hold" ? "bg-red-100 text-red-700" : "bg-[#F5F0E8] text-[#4a5568]"}`}>
+                        {s.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="mt-6 bg-[#0B1929] p-6">
+              <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-4">Admin Workflow</div>
+              <div className="grid md:grid-cols-4 gap-5">
+                {[
+                  ["1. Register", "Fill in client details, cargo, dimensions & quantity. A tracking reference is auto-generated."],
+                  ["2. Set Rates", "Update shipping rates in the Shipping Rates tab — changes reflect immediately on the website."],
+                  ["3. Share Ref", "Give the tracking reference to the client so they can monitor their shipment online."],
+                  ["4. Update Status", "As the cargo moves, tick off journey steps in All Shipments → Update."],
+                ].map(([t, d]) => (
+                  <div key={t as string}>
+                    <div className="text-white text-sm font-semibold mb-1">{t as string}</div>
+                    <div className="text-white/50 text-xs leading-relaxed">{d as string}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        {tab === "register" && (
+          <>
+            <h1 className="serif text-3xl text-[#0B1929] mb-1">Register New Shipment</h1>
+            <p className="text-[#4a5568] text-sm mb-8">Enter client and cargo details. Price is calculated live from the current shipping rates.</p>
+            <div className="bg-white border border-[#d4cbbf] p-8">
+              <NewShipmentForm onCreated={() => refresh()} />
+            </div>
+          </>
+        )}
+
+        {tab === "shipments" && (
+          <>
+            <div className="flex items-center justify-between mb-6">
+              <h1 className="serif text-3xl text-[#0B1929]">All Shipments</h1>
+              <button onClick={() => setTab("register")} className="btn-gold px-5 py-2.5 text-sm rounded-sm">+ Register New</button>
+            </div>
+            <div className="bg-white border border-[#d4cbbf] p-6">
+              <ShipmentTable shipments={shipments} onRefresh={refresh} />
+            </div>
+          </>
+        )}
+
+        {tab === "enquiries" && (
+          <div className="bg-white border border-[#d4cbbf] p-8">
+            <EnquiriesInbox onCount={setNewEnquiries} />
+          </div>
+        )}
+
+        {tab === "staff" && me.role === "owner" && (
+          <div className="bg-white border border-[#d4cbbf] p-8">
+            <StaffManager me={me} />
+          </div>
+        )}
+
+        {tab === "rates" && (
+          <div className="bg-white border border-[#d4cbbf] p-8">
+            <RatesManager />
+          </div>
+        )}
+      </div>
+      {changingPw && <ChangePasswordModal onClose={() => setChangingPw(false)} />}
+    </div>
+  );
+}

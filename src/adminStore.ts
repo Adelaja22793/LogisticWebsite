@@ -1,0 +1,461 @@
+// Shared data layer — talks to the Supabase edge function (supabase/functions/server).
+// Shipments and rates live in the database, so every device sees the same data.
+// Staff actions send a signed session token; the admin password never ships to the browser.
+
+import { projectId, publicAnonKey } from "../utils/supabase/info";
+
+export type ShipmentStep = {
+  label: string;
+  done: boolean;
+  date: string;
+};
+
+export type Shipment = {
+  ref: string;
+  clientName: string;
+  clientEmail: string;
+  clientPhone: string;
+  origin: string;
+  destination: string;
+  service: "Air Freight" | "Sea Freight";
+  weight: number;
+  quantity: number;
+  dimensions: { l: number; w: number; h: number };
+  cargoDesc: string;
+  status: string;
+  location: string;
+  eta: string;
+  createdAt: string;
+  steps: ShipmentStep[];
+  estimatedPrice: number;
+  createdBy?: string;
+  updatedBy?: string;
+  updatedAt?: string;
+  /** One entry per package/parcel type. Older shipments don't have this — use getPackages(). */
+  packages?: ShipmentPackage[];
+  payment?: ShipmentPayment;
+};
+
+export type InvoiceExtra = "packaging" | "insurance";
+
+export type ShipmentPayment = {
+  status: "paid";
+  method: "paystack" | "offline";
+  amount: number;
+  extras: InvoiceExtra[];
+  reference: string;
+  paidAt: string;
+  channel?: string;
+  recordedBy?: string;
+};
+
+export const PACKAGING_FEE = 40000;
+
+/** Invoice maths — must match invoiceTotals() on the server, which decides the amount actually charged. */
+export function invoiceTotals(estimatedPrice: number, extras: InvoiceExtra[]) {
+  const freight = estimatedPrice / 1.075;
+  const packaging = extras.includes("packaging") ? PACKAGING_FEE : 0;
+  const insurance = extras.includes("insurance") ? freight * 0.02 : 0;
+  const vat = (freight + packaging + insurance) * 0.075;
+  const total = Math.round((freight + packaging + insurance + vat) * 100) / 100;
+  return { freight, packaging, insurance, vat, total };
+}
+
+export type ShipmentPackage = {
+  label: string;
+  weight: number; // kg per item
+  quantity: number;
+  dimensions: { l: number; w: number; h: number }; // cm per item
+};
+
+/** Packages for a shipment, falling back to the single weight/quantity/dimensions on older records. */
+export function getPackages(s: Pick<Shipment, "packages" | "weight" | "quantity" | "dimensions">): ShipmentPackage[] {
+  if (s.packages && s.packages.length) return s.packages;
+  return [{ label: "", weight: s.weight || 0, quantity: s.quantity || 1, dimensions: s.dimensions || { l: 0, w: 0, h: 0 } }];
+}
+
+/** Totals across packages. Air divisor 5000, sea 1000; chargeable = max(total actual, total volumetric). */
+export function packageTotals(packages: ShipmentPackage[], service: string) {
+  const divisor = service === "Air Freight" ? 5000 : 1000;
+  let pieces = 0, actualKg = 0, volKg = 0;
+  for (const p of packages) {
+    const q = Math.max(1, p.quantity || 1);
+    pieces += q;
+    actualKg += (p.weight || 0) * q;
+    const d = p.dimensions || { l: 0, w: 0, h: 0 };
+    volKg += ((d.l * d.w * d.h) / divisor) * q;
+  }
+  return { pieces, actualKg, volKg, chargeableKg: Math.max(actualKg, volKg) };
+}
+
+/** Short human text, e.g. "Carton: 2 × 10kg (50×40×30cm)". */
+export function describePackage(p: ShipmentPackage, i: number): string {
+  const d = p.dimensions;
+  return `${p.label || `Package ${i + 1}`}: ${p.quantity} × ${p.weight}kg` + (d && d.l && d.w && d.h ? ` (${d.l}×${d.w}×${d.h}cm)` : "");
+}
+
+export type Role = "owner" | "staff";
+
+/** The signed-in user. */
+export type StaffUser = { username: string; name: string; role: Role };
+
+/** A staff account as listed in the Staff tab (no password data ever leaves the server). */
+export type StaffAccount = StaffUser & {
+  active: boolean;
+  createdAt: string;
+  createdBy: string;
+  lastLoginAt?: string;
+};
+
+/** What the public tracking endpoint returns (no client contact details or pricing). */
+export type TrackedShipment = Pick<
+  Shipment,
+  "ref" | "origin" | "destination" | "service" | "status" | "location" | "eta" | "steps"
+>;
+
+export type NewShipmentInput = Omit<Shipment, "ref" | "createdAt" | "steps" | "status">;
+
+export type ShippingRate = {
+  id: string;
+  route: string;
+  air: number; // price per kg NGN
+  sea: number; // price per kg NGN
+  minKg: number;
+};
+
+// ─── HTTP plumbing ────────────────────────────────────────────────────────────
+
+const BASE = `https://${projectId}.supabase.co/functions/v1/make-server-c153323d`;
+const TOKEN_KEY = "hgg_admin_token";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+type StoredSession = { token: string; expiresAt: number; user: StaffUser };
+
+function getSession(): StoredSession | null {
+  try {
+    const raw = sessionStorage.getItem(TOKEN_KEY);
+    if (!raw) return null;
+    const s = JSON.parse(raw) as StoredSession;
+    if (typeof s.expiresAt === "number" && s.expiresAt > Date.now() && s.user) return s;
+    sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+  return null;
+}
+
+function storeSession(s: StoredSession) {
+  try {
+    sessionStorage.setItem(TOKEN_KEY, JSON.stringify(s));
+  } catch {
+    /* storage unavailable — session lasts until reload */
+  }
+}
+
+const getToken = () => getSession()?.token ?? null;
+
+async function request<T>(path: string, init: RequestInit = {}, admin = false, client = false): Promise<T> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${publicAnonKey}`,
+    "Content-Type": "application/json",
+  };
+  if (admin) {
+    const t = getToken();
+    if (t) headers["X-Admin-Token"] = t;
+  }
+  if (client) {
+    const ct = getClientSession()?.token;
+    if (ct) headers["X-Client-Token"] = ct;
+  }
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, { ...init, headers: { ...headers, ...(init.headers as object) } });
+  } catch {
+    throw new ApiError("Can't reach the server. Check your internet connection and try again.", 0);
+  }
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401 && admin) logout();
+    if (res.status === 401 && client && path.startsWith("/client/")) clientLogout();
+    throw new ApiError(body?.error || `Request failed (${res.status})`, res.status);
+  }
+  return body as T;
+}
+
+// ─── Staff session ────────────────────────────────────────────────────────────
+
+export async function login(username: string, password: string): Promise<StaffUser> {
+  const s = await request<StoredSession>("/admin/login", {
+    method: "POST",
+    body: JSON.stringify({ username: username.trim().toLowerCase(), password }),
+  });
+  storeSession(s);
+  return s.user;
+}
+
+export function currentUser(): StaffUser | null {
+  return getSession()?.user ?? null;
+}
+
+export async function changeMyPassword(currentPassword: string, newPassword: string): Promise<void> {
+  const s = await request<StoredSession>(
+    "/admin/me/password",
+    { method: "POST", body: JSON.stringify({ currentPassword, newPassword }) },
+    true
+  );
+  storeSession(s); // server revoked old sessions and issued a fresh one
+}
+
+export function logout(): void {
+  try {
+    sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function isLoggedIn(): boolean {
+  return getToken() !== null;
+}
+
+// ─── Public ───────────────────────────────────────────────────────────────────
+
+export async function loadRates(): Promise<ShippingRate[]> {
+  return (await request<{ rates: ShippingRate[] }>("/rates")).rates;
+}
+
+/** Public tracking lookup. Returns null when the reference doesn't exist. */
+export async function trackShipment(ref: string): Promise<TrackedShipment | null> {
+  try {
+    return (await request<{ shipment: TrackedShipment }>(`/track/${encodeURIComponent(ref.trim().toUpperCase())}`)).shipment;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
+}
+
+/** Invoice lookup — requires the email on file so contact details and pricing stay private. */
+export async function lookupInvoice(ref: string, email: string): Promise<Shipment | null> {
+  try {
+    return (
+      await request<{ shipment: Shipment }>("/invoice-lookup", {
+        method: "POST",
+        body: JSON.stringify({ ref: ref.trim().toUpperCase(), email: email.trim() }),
+      })
+    ).shipment;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
+}
+
+// ─── Staff only ───────────────────────────────────────────────────────────────
+
+export async function loadShipments(): Promise<Shipment[]> {
+  return (await request<{ shipments: Shipment[] }>("/admin/shipments", {}, true)).shipments;
+}
+
+export async function createShipment(data: NewShipmentInput): Promise<Shipment> {
+  return (
+    await request<{ shipment: Shipment }>("/admin/shipments", { method: "POST", body: JSON.stringify(data) }, true)
+  ).shipment;
+}
+
+export async function updateShipment(
+  ref: string,
+  updates: Partial<Pick<Shipment, "steps" | "status" | "location" | "eta">>
+): Promise<Shipment> {
+  return (
+    await request<{ shipment: Shipment }>(
+      `/admin/shipments/${encodeURIComponent(ref)}`,
+      { method: "PUT", body: JSON.stringify(updates) },
+      true
+    )
+  ).shipment;
+}
+
+export async function deleteShipment(ref: string): Promise<void> {
+  await request(`/admin/shipments/${encodeURIComponent(ref)}`, { method: "DELETE" }, true);
+}
+
+export async function saveRates(rates: ShippingRate[]): Promise<ShippingRate[]> {
+  return (await request<{ rates: ShippingRate[] }>("/admin/rates", { method: "PUT", body: JSON.stringify({ rates }) }, true))
+    .rates;
+}
+
+// ─── Staff accounts (owners only) ─────────────────────────────────────────────
+
+export async function loadStaff(): Promise<StaffAccount[]> {
+  return (await request<{ staff: StaffAccount[] }>("/admin/staff", {}, true)).staff;
+}
+
+export async function createStaff(data: { username: string; name: string; password: string; role: Role }): Promise<StaffAccount> {
+  return (await request<{ staff: StaffAccount }>("/admin/staff", { method: "POST", body: JSON.stringify(data) }, true)).staff;
+}
+
+export async function updateStaff(
+  username: string,
+  updates: Partial<{ name: string; role: Role; active: boolean; password: string }>
+): Promise<StaffAccount> {
+  return (
+    await request<{ staff: StaffAccount }>(
+      `/admin/staff/${encodeURIComponent(username)}`,
+      { method: "PUT", body: JSON.stringify(updates) },
+      true
+    )
+  ).staff;
+}
+
+export async function deleteStaff(username: string): Promise<void> {
+  await request(`/admin/staff/${encodeURIComponent(username)}`, { method: "DELETE" }, true);
+}
+
+// ─── Website enquiries ────────────────────────────────────────────────────────
+
+export type EnquiryType = "contact" | "enquiry" | "quote";
+
+/** Public: emails a Contact / Enquiry / Quote form to the office (nothing is stored). `website` is a hidden spam trap and must stay empty. */
+export async function submitEnquiry(
+  type: EnquiryType,
+  data: { name: string; email: string; phone?: string; website?: string } & Record<string, unknown>
+): Promise<void> {
+  await request("/enquiries", { method: "POST", body: JSON.stringify({ ...data, type }) });
+}
+
+// ─── Saved shipping enquiries (staff) ─────────────────────────────────────────
+
+export type SavedEnquiry = {
+  id: string;
+  type: EnquiryType;
+  name: string;
+  email: string;
+  phone: string;
+  details: Record<string, string>;
+  packageList?: ShipmentPackage[];
+  status?: "new" | "handled";
+  emailed?: boolean;
+  createdAt: string;
+  handledBy?: string;
+  handledAt?: string;
+};
+
+export async function loadEnquiries(): Promise<SavedEnquiry[]> {
+  return (await request<{ enquiries: SavedEnquiry[] }>("/admin/enquiries", {}, true)).enquiries;
+}
+
+export async function setEnquiryStatus(id: string, status: "new" | "handled"): Promise<SavedEnquiry> {
+  return (
+    await request<{ enquiry: SavedEnquiry }>(`/admin/enquiries/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ status }) }, true)
+  ).enquiry;
+}
+
+export async function deleteEnquiry(id: string): Promise<void> {
+  await request(`/admin/enquiries/${encodeURIComponent(id)}`, { method: "DELETE" }, true);
+}
+
+// ─── Website chat assistant ───────────────────────────────────────────────────
+
+export type ChatMessage = { role: "user" | "assistant"; content: string };
+
+/** Sends the conversation so far; returns the assistant's reply. */
+export async function sendChat(messages: ChatMessage[]): Promise<string> {
+  // If the visitor is signed in to the client portal, the assistant can see their own shipments.
+  return (await request<{ reply: string }>("/chat", { method: "POST", body: JSON.stringify({ messages }) }, false, true)).reply;
+}
+
+// ─── Payments (Paystack) ──────────────────────────────────────────────────────
+
+export type PaymentStart = { authorizationUrl: string; accessCode: string; reference: string };
+
+/** Starts a Paystack payment for a shipment invoice. The amount is decided by the server. */
+export async function startPayment(ref: string, email: string, extras: InvoiceExtra[]): Promise<PaymentStart> {
+  const returnUrl = window.location.origin + window.location.pathname;
+  return request<PaymentStart>("/payments/initialize", {
+    method: "POST",
+    body: JSON.stringify({ ref: ref.trim().toUpperCase(), email: email.trim(), extras, returnUrl }),
+  });
+}
+
+export type PaymentResult = {
+  status: "pending" | "paid" | "failed" | "abandoned" | "amount_mismatch";
+  amount: number;
+  shipmentRef: string;
+  paidAt?: string;
+  channel?: string;
+  reference: string;
+};
+
+export async function verifyPayment(reference: string): Promise<PaymentResult> {
+  return request<PaymentResult>("/payments/verify", { method: "POST", body: JSON.stringify({ reference }) });
+}
+
+/** Staff: record a payment made outside the website (cash, bank transfer…), or undo it. */
+export async function markShipmentPaidOffline(ref: string, opts: { amount?: number; reference?: string; extras?: InvoiceExtra[] }): Promise<Shipment> {
+  return (
+    await request<{ shipment: Shipment }>(
+      `/admin/shipments/${encodeURIComponent(ref)}`,
+      { method: "PUT", body: JSON.stringify({ markPaidOffline: opts }) },
+      true
+    )
+  ).shipment;
+}
+
+export async function clearShipmentPayment(ref: string): Promise<Shipment> {
+  return (
+    await request<{ shipment: Shipment }>(`/admin/shipments/${encodeURIComponent(ref)}`, { method: "PUT", body: JSON.stringify({ clearPayment: true }) }, true)
+  ).shipment;
+}
+
+// ─── Client portal ────────────────────────────────────────────────────────────
+
+const CLIENT_KEY = "hgg_client_session";
+type ClientSession = { token: string; expiresAt: number; email: string };
+
+export function getClientSession(): ClientSession | null {
+  try {
+    const raw = localStorage.getItem(CLIENT_KEY);
+    if (!raw) return null;
+    const s = JSON.parse(raw) as ClientSession;
+    if (s.expiresAt > Date.now() && s.token) return s;
+    localStorage.removeItem(CLIENT_KEY);
+  } catch {
+    /* storage unavailable */
+  }
+  return null;
+}
+
+export function clientLogout(): void {
+  try { localStorage.removeItem(CLIENT_KEY); } catch { /* ignore */ }
+}
+
+export async function requestClientCode(email: string): Promise<string> {
+  return (await request<{ message: string }>("/client/request-code", { method: "POST", body: JSON.stringify({ email: email.trim() }) })).message;
+}
+
+export async function verifyClientCode(email: string, code: string): Promise<ClientSession> {
+  const s = await request<ClientSession>("/client/verify-code", { method: "POST", body: JSON.stringify({ email: email.trim(), code: code.trim() }) });
+  try { localStorage.setItem(CLIENT_KEY, JSON.stringify(s)); } catch { /* session lasts until reload */ }
+  return s;
+}
+
+export type ClientProfile = { name: string; phone: string; address: string; city: string; country: string; updatedAt?: string };
+export type ClientEnquiry = {
+  id: string; type: string; name: string; email: string; phone: string;
+  details: Record<string, string>; packageList?: ShipmentPackage[]; createdAt: string; status: "new" | "handled";
+};
+export type ClientOverview = { email: string; profile: ClientProfile; shipments: Shipment[]; enquiries: ClientEnquiry[] };
+
+export async function loadClientOverview(): Promise<ClientOverview> {
+  return request<ClientOverview>("/client/overview", {}, false, true);
+}
+
+export async function saveClientProfile(p: Omit<ClientProfile, "updatedAt">): Promise<ClientProfile> {
+  return (await request<{ profile: ClientProfile }>("/client/profile", { method: "PUT", body: JSON.stringify(p) }, false, true)).profile;
+}
