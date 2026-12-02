@@ -218,7 +218,7 @@ export default function ClientPortal({
   onPay: (s: Shipment, email: string) => void;
   onInvoice: (s: Shipment, email: string) => void;
   onEnquiry: (prefill: { name: string; email: string; phone: string }) => void;
-  onAskAssistant: () => void;
+  onAskAssistant?: () => void;
   onAuthChange?: (signedIn: boolean) => void;
 }) {
   const [signedIn, setSignedIn] = useState(() => !!getClientSession());
@@ -434,11 +434,13 @@ export default function ClientPortal({
       {/* Help */}
       {tab === "help" && (
         <div className="grid md:grid-cols-2 gap-6">
-          <div className="bg-[#0B1929] p-6 text-white">
-            <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-2">Ask our assistant</div>
-            <p className="text-white/70 text-sm mb-4">Get instant answers about your shipments, payments, rates and what you can ship — 24/7.</p>
-            <button onClick={onAskAssistant} className="btn-gold px-5 py-2.5 text-sm rounded-sm">💬 Open chat</button>
-          </div>
+          {onAskAssistant && (
+            <div className="bg-[#0B1929] p-6 text-white">
+              <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-2">Ask our assistant</div>
+              <p className="text-white/70 text-sm mb-4">Get instant answers about your shipments, payments, rates and what you can ship — 24/7.</p>
+              <button onClick={onAskAssistant} className="btn-gold px-5 py-2.5 text-sm rounded-sm">💬 Open chat</button>
+            </div>
+          )}
           <div className="bg-white border border-[#d4cbbf] p-6 text-sm space-y-2">
             <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-2">Contact our office</div>
             <div><span className="text-[#4a5568]">Email: </span><a href="mailto:info@hamsygglobal.com" className="text-[#0B1929] underline">info@hamsygglobal.com</a></div>

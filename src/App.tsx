@@ -1517,6 +1517,9 @@ function RateRequestModal({ onClose }: { onClose: () => void }) {
   );
 }
 
+// Set to true to bring the website chat assistant back (needs ANTHROPIC_API_KEY in Supabase).
+const CHAT_ENABLED = false;
+
 // ─── Chat Assistant ───────────────────────────────────────────────────────────
 
 const CHAT_WELCOME = "Hi! 👋 I'm the Hamsy-G assistant. I can check shipping rates, estimate a price, track a shipment, or explain how our service works. How can I help?";
@@ -1785,7 +1788,7 @@ function App() {
               onPay={(s, email) => { setInvoicePreset({ shipment: s, email }); setModalRaw("payment"); }}
               onInvoice={(s, email) => { setInvoicePreset({ shipment: s, email, showInvoice: true }); setModalRaw("invoice"); }}
               onEnquiry={(prefill) => { setEnquiryPrefill(prefill); setModalRaw("enquiry"); }}
-              onAskAssistant={() => window.dispatchEvent(new Event("hgg-open-chat"))}
+              onAskAssistant={CHAT_ENABLED ? () => window.dispatchEvent(new Event("hgg-open-chat")) : undefined}
               onAuthChange={setClientSignedIn}
             />
           </div>
@@ -1803,7 +1806,7 @@ function App() {
         <span>📦</span> Track
       </button>
 
-      <ChatWidget onEnquiry={() => setModal("enquiry")} />
+      {CHAT_ENABLED && <ChatWidget onEnquiry={() => setModal("enquiry")} />}
 
       {/* Modals */}
       {modal === "track" && <TrackModal onClose={() => setModal(null)} />}
