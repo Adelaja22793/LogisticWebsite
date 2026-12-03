@@ -928,6 +928,139 @@ function DashboardStats({ shipments }: { shipments: Shipment[] }) {
   );
 }
 
+// ─── Reports ──────────────────────────────────────────────────────────────────
+
+function toCsv(rows: (string | number)[][]): string {
+  return rows.map((r) => r.map((v) => {
+    const t = String(v ?? "");
+    return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  }).join(",")).join("\n");
+}
+
+function ReportsView({ shipments }: { shipments: Shipment[] }) {
+  const today = new Date().toISOString().slice(0, 10);
+  const monthStart = today.slice(0, 8) + "01";
+  const [from, setFrom] = useState(monthStart);
+  const [to, setTo] = useState(today);
+
+  const rows = shipments.filter((s) => {
+    const d = (s.createdAt || "").slice(0, 10);
+    return (!from || d >= from) && (!to || d <= to);
+  });
+  const paid = rows.filter((s) => s.payment?.status === "paid");
+  const paidTotal = paid.reduce((a, s) => a + (s.payment?.amount || 0), 0);
+  const unpaid = rows.filter((s) => s.payment?.status !== "paid");
+  const unpaidTotal = unpaid.reduce((a, s) => a + (s.estimatedPrice || 0), 0);
+  const weight = rows.reduce((a, s) => a + (Number(s.weight) || 0), 0);
+
+  const group = (key: (s: Shipment) => string) => {
+    const m = new Map<string, { count: number; value: number; paid: number }>();
+    for (const s of rows) {
+      const k = key(s) || "—";
+      const g = m.get(k) ?? { count: 0, value: 0, paid: 0 };
+      g.count += 1;
+      g.value += s.estimatedPrice || 0;
+      if (s.payment?.status === "paid") g.paid += s.payment.amount || 0;
+      m.set(k, g);
+    }
+    return [...m.entries()].sort((a, b) => b[1].count - a[1].count);
+  };
+  const byService = group((s) => s.service);
+  const byStatus = group((s) => s.status);
+  const byDestination = group((s) => s.destination.split(",").pop()?.trim() || s.destination);
+  const byMonth = group((s) => (s.createdAt || "").slice(0, 7)).sort((a, b) => a[0].localeCompare(b[0]));
+
+  const download = () => {
+    const csv = toCsv([
+      ["Reference", "Date", "Client", "Email", "Phone", "Origin", "Destination", "Service", "Weight (kg)", "Quantity", "Status", "Estimated price (NGN)", "Payment", "Amount paid (NGN)", "Paid on", "Payment method"],
+      ...rows.map((s) => [
+        s.ref, (s.createdAt || "").slice(0, 10), s.clientName, s.clientEmail, s.clientPhone, s.origin, s.destination, s.service,
+        s.weight, s.quantity, s.status, Math.round(s.estimatedPrice || 0),
+        s.payment?.status === "paid" ? "Paid" : "Unpaid", s.payment ? Math.round(s.payment.amount) : "",
+        s.payment?.paidAt ? s.payment.paidAt.slice(0, 10) : "", s.payment?.method ?? "",
+      ]),
+    ]);
+    const url = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `hamsy-g-shipments-${from || "start"}-to-${to || today}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const Table = ({ title, data }: { title: string; data: [string, { count: number; value: number; paid: number }][] }) => (
+    <div className="bg-white border border-[#d4cbbf]">
+      <div className="px-5 py-3 border-b border-[#d4cbbf] text-[#C9A84C] text-xs tracking-widest uppercase">{title}</div>
+      {data.length === 0 ? (
+        <div className="px-5 py-6 text-sm text-[#4a5568]">No shipments in this period.</div>
+      ) : (
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-[#4a5568] text-xs">
+              <th className="px-5 py-2 font-medium"></th>
+              <th className="px-3 py-2 font-medium text-right">Shipments</th>
+              <th className="px-3 py-2 font-medium text-right">Invoiced</th>
+              <th className="px-5 py-2 font-medium text-right">Paid</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.map(([k, g]) => (
+              <tr key={k} className="border-t border-[#f0ebe3]">
+                <td className="px-5 py-2 text-[#0B1929]">{k}</td>
+                <td className="px-3 py-2 text-right mono">{g.count}</td>
+                <td className="px-3 py-2 text-right mono">{fmt(g.value)}</td>
+                <td className="px-5 py-2 text-right mono text-green-700">{fmt(g.paid)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-end gap-4 mb-6">
+        <label className="text-xs text-[#4a5568]">From
+          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="block mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]" />
+        </label>
+        <label className="text-xs text-[#4a5568]">To
+          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="block mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]" />
+        </label>
+        <div className="flex gap-2 text-xs">
+          <button onClick={() => { setFrom(monthStart); setTo(today); }} className="border border-[#d4cbbf] bg-white px-3 py-2 hover:border-[#C9A84C]">This month</button>
+          <button onClick={() => { setFrom(today.slice(0, 4) + "-01-01"); setTo(today); }} className="border border-[#d4cbbf] bg-white px-3 py-2 hover:border-[#C9A84C]">This year</button>
+          <button onClick={() => { setFrom(""); setTo(""); }} className="border border-[#d4cbbf] bg-white px-3 py-2 hover:border-[#C9A84C]">All time</button>
+        </div>
+        <button onClick={download} disabled={rows.length === 0} className="btn-gold px-5 py-2.5 text-sm rounded-sm ml-auto disabled:opacity-50">⬇ Download Excel (CSV)</button>
+      </div>
+
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
+        {[
+          { label: "Shipments", value: String(rows.length) },
+          { label: "Total Weight", value: `${weight.toLocaleString(undefined, { maximumFractionDigits: 1 })} kg` },
+          { label: `Paid (${paid.length})`, value: fmt(paidTotal), color: "text-green-700" },
+          { label: `Unpaid (${unpaid.length})`, value: fmt(unpaidTotal), color: "text-red-500" },
+          { label: "Delivered", value: String(rows.filter((s) => s.status === "Delivered").length) },
+        ].map((c) => (
+          <div key={c.label} className="bg-white border border-[#d4cbbf] p-5">
+            <div className={`serif text-2xl font-bold mb-1 ${c.color ?? "text-[#0B1929]"}`}>{c.value}</div>
+            <div className="text-[#4a5568] text-xs tracking-wide uppercase">{c.label}</div>
+          </div>
+        ))}
+      </div>
+
+      <div className="grid md:grid-cols-2 gap-6">
+        <Table title="By month" data={byMonth} />
+        <Table title="By service" data={byService} />
+        <Table title="By destination country" data={byDestination} />
+        <Table title="By status" data={byStatus} />
+      </div>
+      <p className="text-xs text-[#4a5568] mt-4">Dates are when each shipment was registered. "Paid" is the amount actually received; "Unpaid" is the estimated price of shipments not yet paid.</p>
+    </div>
+  );
+}
+
 // ─── Change My Password ──────────────────────────────────────────────────────
 
 function ChangePasswordModal({ onClose }: { onClose: () => void }) {
@@ -1358,7 +1491,7 @@ function EnquiriesInbox({ onCount }: { onCount: (n: number) => void }) {
 
 // ─── Admin Panel ──────────────────────────────────────────────────────────────
 
-type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "staff";
+type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "reports" | "staff";
 
 export default function AdminPanel({ onExit }: { onExit: () => void }) {
   const [authed, setAuthed] = useState(() => isLoggedIn());
@@ -1395,6 +1528,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
     { id: "shipments", label: "All Shipments", icon: "📦" },
     { id: "enquiries", label: newEnquiries > 0 ? `Enquiries (${newEnquiries})` : "Enquiries", icon: "✉️" },
     { id: "rates", label: "Shipping Rates", icon: "💲" },
+    { id: "reports", label: "Reports", icon: "📈" },
     ...(me.role === "owner" ? [{ id: "staff" as Tab, label: "Staff Accounts", icon: "👥" }] : []),
   ];
 
@@ -1525,6 +1659,8 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
             <StaffManager me={me} />
           </div>
         )}
+
+        {tab === "reports" && <ReportsView shipments={shipments} />}
 
         {tab === "rates" && (
           <div className="bg-white border border-[#d4cbbf] p-8">
