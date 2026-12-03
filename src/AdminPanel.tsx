@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   loadShipments,
   createShipment,
@@ -943,9 +943,9 @@ function esc(v: unknown): string {
 
 type ReportGroup = [string, { count: number; value: number; paid: number }][];
 
-/** Opens a branded, print-ready report in a new tab. "Save as PDF" in the print dialog gives a PDF. */
-function openPrintableReport(opts: {
-  rows: Shipment[]; from: string; to: string; preparedBy: string;
+/** Builds the branded, print-ready report page. "Save as PDF" in the print dialog gives a PDF. */
+function buildReportHtml(opts: {
+  rows: Shipment[]; from: string; to: string; preparedBy: string; filters: string[];
   byMonth: ReportGroup; byService: ReportGroup; byDestination: ReportGroup; byStatus: ReportGroup;
 }) {
   const { rows, from, to, preparedBy } = opts;
@@ -998,14 +998,13 @@ function openPrintableReport(opts: {
   .avoid { break-inside: avoid; }
   @media print { .toolbar { display: none; } .wrap { padding: 0; } }
 </style></head><body>
-<div class="toolbar"><button onclick="window.print()">Print / Save as PDF</button></div>
 <div class="wrap">
 <header>
   <div class="brand"><div class="logo">H</div><div><div class="name">Hamsy-G Global Logistics Ltd</div><div class="sub">Global Freight &amp; Forwarding</div></div></div>
   <div class="contact">Lagos, Nigeria<br>info@hamsygglobal.com</div>
 </header>
 <h1>Shipment &amp; Revenue Report</h1>
-<div class="meta">Reporting period: <b>${esc(period)}</b> &nbsp;·&nbsp; Prepared by ${esc(preparedBy)} on ${esc(new Date().toLocaleString("en-GB", { dateStyle: "long", timeStyle: "short" }))}</div>
+<div class="meta">Reporting period: <b>${esc(period)}</b> &nbsp;·&nbsp; Prepared by ${esc(preparedBy)} on ${esc(new Date().toLocaleString("en-GB", { dateStyle: "long", timeStyle: "short" }))}${opts.filters.length ? `<br>Filtered by: <b>${esc(opts.filters.join(" · "))}</b>` : ""}</div>
 
 <h2>Executive summary</h2>
 <div class="kpis">
@@ -1039,11 +1038,7 @@ ${rows.map((s) => `<tr><td>${esc(s.ref)}</td><td>${esc(day((s.createdAt || "").s
 <footer><span>Hamsy-G Global Logistics Ltd · Confidential — for internal use</span><span>Generated from the Hamsy-G Admin Portal</span></footer>
 </div></body></html>`;
 
-  const w = window.open("", "_blank");
-  if (!w) { alert("Please allow pop-ups for this site to open the report."); return; }
-  w.document.open();
-  w.document.write(html);
-  w.document.close();
+  return html;
 }
 
 function ReportsView({ shipments, preparedBy }: { shipments: Shipment[]; preparedBy: string }) {
@@ -1051,11 +1046,35 @@ function ReportsView({ shipments, preparedBy }: { shipments: Shipment[]; prepare
   const monthStart = today.slice(0, 8) + "01";
   const [from, setFrom] = useState(monthStart);
   const [to, setTo] = useState(today);
+  const [service, setService] = useState("");
+  const [status, setStatus] = useState("");
+  const [country, setCountry] = useState("");
+  const [payState, setPayState] = useState("");
+  const [search, setSearch] = useState("");
+  const [preview, setPreview] = useState<string | null>(null);
+  const previewFrame = useRef<HTMLIFrameElement>(null);
+
+  const countryOf = (s: Shipment) => s.destination.split(",").pop()?.trim() || s.destination;
+  const countries = [...new Set(shipments.map(countryOf))].filter(Boolean).sort();
+  const statuses = [...new Set([...STATUS_OPTIONS, ...shipments.map((s) => s.status)])];
+  const q = search.trim().toLowerCase();
 
   const rows = shipments.filter((s) => {
     const d = (s.createdAt || "").slice(0, 10);
-    return (!from || d >= from) && (!to || d <= to);
+    const isPaid = s.payment?.status === "paid";
+    return (!from || d >= from) && (!to || d <= to)
+      && (!service || s.service === service)
+      && (!status || s.status === status)
+      && (!country || countryOf(s) === country)
+      && (!payState || (payState === "paid" ? isPaid : !isPaid))
+      && (!q || [s.ref, s.clientName, s.clientEmail, s.clientPhone].some((v) => (v || "").toLowerCase().includes(q)));
   });
+  const activeFilters = [
+    service, status, country,
+    payState === "paid" ? "Paid only" : payState === "unpaid" ? "Unpaid only" : "",
+    q ? `Search “${search.trim()}”` : "",
+  ].filter(Boolean);
+  const clearFilters = () => { setService(""); setStatus(""); setCountry(""); setPayState(""); setSearch(""); };
   const paid = rows.filter((s) => s.payment?.status === "paid");
   const paidTotal = paid.reduce((a, s) => a + (s.payment?.amount || 0), 0);
   const unpaid = rows.filter((s) => s.payment?.status !== "paid");
@@ -1076,7 +1095,7 @@ function ReportsView({ shipments, preparedBy }: { shipments: Shipment[]; prepare
   };
   const byService = group((s) => s.service);
   const byStatus = group((s) => s.status);
-  const byDestination = group((s) => s.destination.split(",").pop()?.trim() || s.destination);
+  const byDestination = group(countryOf);
   const byMonth = group((s) => (s.createdAt || "").slice(0, 7)).sort((a, b) => a[0].localeCompare(b[0]));
 
   const download = () => {
@@ -1142,10 +1161,50 @@ function ReportsView({ shipments, preparedBy }: { shipments: Shipment[]; prepare
           <button onClick={() => { setFrom(""); setTo(""); }} className="border border-[#d4cbbf] bg-white px-3 py-2 hover:border-[#C9A84C]">All time</button>
         </div>
         <div className="flex gap-2 ml-auto">
-          <button onClick={() => openPrintableReport({ rows, from, to, preparedBy, byMonth, byService, byDestination, byStatus })} className="btn-gold px-5 py-2.5 text-sm rounded-sm">📄 Professional Report (PDF)</button>
+          <button onClick={() => setPreview(buildReportHtml({ rows, from, to, preparedBy, filters: activeFilters, byMonth, byService, byDestination, byStatus }))} className="btn-gold px-5 py-2.5 text-sm rounded-sm">👁 Preview Report</button>
           <button onClick={download} disabled={rows.length === 0} className="border border-[#0B1929] text-[#0B1929] bg-white px-5 py-2.5 text-sm rounded-sm disabled:opacity-50">⬇ Excel (CSV)</button>
         </div>
       </div>
+
+      <div className="bg-white border border-[#d4cbbf] p-4 mb-6 flex flex-wrap items-end gap-4">
+        <label className="text-xs text-[#4a5568]">Service
+          <select value={service} onChange={(e) => setService(e.target.value)} className="block mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]">
+            <option value="">All services</option><option>Air Freight</option><option>Sea Freight</option>
+          </select>
+        </label>
+        <label className="text-xs text-[#4a5568]">Status
+          <select value={status} onChange={(e) => setStatus(e.target.value)} className="block mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]">
+            <option value="">All statuses</option>{statuses.map((o) => <option key={o}>{o}</option>)}
+          </select>
+        </label>
+        <label className="text-xs text-[#4a5568]">Destination country
+          <select value={country} onChange={(e) => setCountry(e.target.value)} className="block mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]">
+            <option value="">All countries</option>{countries.map((o) => <option key={o}>{o}</option>)}
+          </select>
+        </label>
+        <label className="text-xs text-[#4a5568]">Payment
+          <select value={payState} onChange={(e) => setPayState(e.target.value)} className="block mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]">
+            <option value="">Paid and unpaid</option><option value="paid">Paid only</option><option value="unpaid">Unpaid only</option>
+          </select>
+        </label>
+        <label className="text-xs text-[#4a5568] flex-1 min-w-[180px]">Client or reference
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Name, email, phone or HGG-…" className="block w-full mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]" />
+        </label>
+        {activeFilters.length > 0 && <button onClick={clearFilters} className="text-xs text-[#C9A84C] hover:underline pb-2.5">Clear filters</button>}
+      </div>
+
+      {preview && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex flex-col" role="dialog" aria-label="Report preview">
+          <div className="bg-[#0B1929] px-4 py-3 flex items-center gap-3">
+            <div className="text-white text-sm font-semibold mr-auto">Report preview · {rows.length} shipment{rows.length === 1 ? "" : "s"}</div>
+            <button onClick={() => previewFrame.current?.contentWindow?.print()} className="btn-gold px-4 py-2 text-sm rounded-sm">🖨 Print / Save as PDF</button>
+            <button onClick={() => setPreview(null)} className="border border-white/30 text-white px-4 py-2 text-sm rounded-sm hover:bg-white/10">Close</button>
+          </div>
+          <div className="flex-1 overflow-hidden p-4">
+            <iframe ref={previewFrame} title="Report preview" srcDoc={preview} className="w-full h-full bg-white shadow-xl max-w-[1000px] mx-auto block" />
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
         {[
