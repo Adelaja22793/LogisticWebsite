@@ -937,7 +937,116 @@ function toCsv(rows: (string | number)[][]): string {
   }).join(",")).join("\n");
 }
 
-function ReportsView({ shipments }: { shipments: Shipment[] }) {
+function esc(v: unknown): string {
+  return String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+type ReportGroup = [string, { count: number; value: number; paid: number }][];
+
+/** Opens a branded, print-ready report in a new tab. "Save as PDF" in the print dialog gives a PDF. */
+function openPrintableReport(opts: {
+  rows: Shipment[]; from: string; to: string; preparedBy: string;
+  byMonth: ReportGroup; byService: ReportGroup; byDestination: ReportGroup; byStatus: ReportGroup;
+}) {
+  const { rows, from, to, preparedBy } = opts;
+  const naira = (n: number) => "₦" + (n || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const day = (iso: string) => iso ? new Date(iso + (iso.length === 10 ? "T00:00:00" : "")).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "";
+  const period = from || to ? `${from ? day(from) : "Start"} – ${to ? day(to) : "Today"}` : "All time";
+  const paid = rows.filter((s) => s.payment?.status === "paid");
+  const unpaid = rows.filter((s) => s.payment?.status !== "paid");
+  const invoiced = rows.reduce((a, s) => a + (s.estimatedPrice || 0), 0);
+  const received = paid.reduce((a, s) => a + (s.payment?.amount || 0), 0);
+  const outstanding = unpaid.reduce((a, s) => a + (s.estimatedPrice || 0), 0);
+  const weight = rows.reduce((a, s) => a + (Number(s.weight) || 0), 0);
+  const delivered = rows.filter((s) => s.status === "Delivered").length;
+  const collection = invoiced ? Math.round((received / invoiced) * 100) : 0;
+  const avg = rows.length ? invoiced / rows.length : 0;
+  const now = Date.now();
+
+  const group = (title: string, label: string, data: ReportGroup) => `
+    <h3>${esc(title)}</h3>
+    <table><thead><tr><th>${esc(label)}</th><th class="r">Shipments</th><th class="r">Share</th><th class="r">Invoiced</th><th class="r">Received</th></tr></thead>
+    <tbody>${data.map(([k, g]) => `<tr><td>${esc(k)}</td><td class="r">${g.count}</td><td class="r">${rows.length ? Math.round((g.count / rows.length) * 100) : 0}%</td><td class="r">${naira(g.value)}</td><td class="r">${naira(g.paid)}</td></tr>`).join("") || `<tr><td colspan="5" class="muted">No data</td></tr>`}</tbody></table>`;
+
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Hamsy-G Report ${esc(period)}</title>
+<style>
+  @page { size: A4; margin: 16mm 14mm 18mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Arial, sans-serif; color: #0B1929; font-size: 11px; margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .wrap { max-width: 900px; margin: 0 auto; padding: 24px; }
+  header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid #C9A84C; padding-bottom: 14px; }
+  .brand { display: flex; gap: 12px; align-items: center; }
+  .logo { width: 44px; height: 44px; background: #C9A84C; color: #0B1929; font-weight: 800; font-size: 20px; display: flex; align-items: center; justify-content: center; clip-path: polygon(50% 0%,100% 25%,100% 75%,50% 100%,0% 75%,0% 25%); }
+  .name { font-size: 17px; font-weight: 700; } .sub { color: #C9A84C; font-size: 10px; letter-spacing: 2px; text-transform: uppercase; }
+  .contact { text-align: right; color: #4a5568; line-height: 1.6; }
+  h1 { font-size: 22px; margin: 22px 0 2px; } .meta { color: #4a5568; margin-bottom: 18px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: 1.5px; color: #0B1929; border-left: 4px solid #C9A84C; padding-left: 8px; margin: 24px 0 10px; }
+  h3 { font-size: 12px; margin: 0 0 6px; color: #4a5568; }
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .kpi { border: 1px solid #d4cbbf; padding: 10px 12px; background: #faf7f2; }
+  .kpi b { display: block; font-size: 16px; margin-bottom: 2px; } .kpi span { color: #4a5568; font-size: 9.5px; text-transform: uppercase; letter-spacing: 1px; }
+  .green { color: #15803d; } .red { color: #b91c1c; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+  th { background: #0B1929; color: #fff; text-align: left; font-weight: 600; padding: 6px 8px; font-size: 10px; }
+  td { padding: 5px 8px; border-bottom: 1px solid #ece5da; } tr:nth-child(even) td { background: #faf7f2; }
+  .r { text-align: right; } .muted { color: #8a8f98; }
+  .summary { line-height: 1.7; }
+  footer { margin-top: 28px; padding-top: 10px; border-top: 1px solid #d4cbbf; color: #8a8f98; font-size: 9.5px; display: flex; justify-content: space-between; }
+  .toolbar { position: sticky; top: 0; background: #0B1929; padding: 10px; text-align: center; }
+  .toolbar button { background: #C9A84C; border: 0; padding: 8px 18px; font-weight: 600; cursor: pointer; }
+  .avoid { break-inside: avoid; }
+  @media print { .toolbar { display: none; } .wrap { padding: 0; } }
+</style></head><body>
+<div class="toolbar"><button onclick="window.print()">Print / Save as PDF</button></div>
+<div class="wrap">
+<header>
+  <div class="brand"><div class="logo">H</div><div><div class="name">Hamsy-G Global Logistics Ltd</div><div class="sub">Global Freight &amp; Forwarding</div></div></div>
+  <div class="contact">Lagos, Nigeria<br>info@hamsygglobal.com</div>
+</header>
+<h1>Shipment &amp; Revenue Report</h1>
+<div class="meta">Reporting period: <b>${esc(period)}</b> &nbsp;·&nbsp; Prepared by ${esc(preparedBy)} on ${esc(new Date().toLocaleString("en-GB", { dateStyle: "long", timeStyle: "short" }))}</div>
+
+<h2>Executive summary</h2>
+<div class="kpis">
+  <div class="kpi"><b>${rows.length}</b><span>Shipments</span></div>
+  <div class="kpi"><b>${weight.toLocaleString("en-NG", { maximumFractionDigits: 1 })} kg</b><span>Total weight</span></div>
+  <div class="kpi"><b>${naira(invoiced)}</b><span>Total invoiced</span></div>
+  <div class="kpi"><b>${naira(avg)}</b><span>Average per shipment</span></div>
+  <div class="kpi"><b class="green">${naira(received)}</b><span>Received (${paid.length})</span></div>
+  <div class="kpi"><b class="red">${naira(outstanding)}</b><span>Outstanding (${unpaid.length})</span></div>
+  <div class="kpi"><b>${collection}%</b><span>Collection rate</span></div>
+  <div class="kpi"><b>${delivered}</b><span>Delivered</span></div>
+</div>
+<p class="summary">During this period Hamsy-G registered <b>${rows.length}</b> shipment${rows.length === 1 ? "" : "s"} weighing <b>${weight.toLocaleString("en-NG", { maximumFractionDigits: 1 })} kg</b>, with a total invoiced value of <b>${naira(invoiced)}</b>. <b>${naira(received)}</b> has been received (${collection}% of invoiced value), and <b>${naira(outstanding)}</b> across ${unpaid.length} shipment${unpaid.length === 1 ? "" : "s"} is still outstanding.${opts.byDestination[0] ? ` The leading destination was <b>${esc(opts.byDestination[0][0])}</b> with ${opts.byDestination[0][1].count} shipment${opts.byDestination[0][1].count === 1 ? "" : "s"}.` : ""}</p>
+
+<h2>Performance breakdown</h2>
+<div class="avoid">${group("By month", "Month", opts.byMonth.map(([k, g]) => [/^\d{4}-\d{2}$/.test(k) ? new Date(k + "-01T00:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : k, g] as ReportGroup[number]))}</div>
+<div class="grid2"><div class="avoid">${group("By service", "Service", opts.byService)}</div><div class="avoid">${group("By status", "Status", opts.byStatus)}</div></div>
+<div class="avoid">${group("By destination country", "Country", opts.byDestination)}</div>
+
+<h2>Outstanding payments</h2>
+<table><thead><tr><th>Reference</th><th>Client</th><th>Destination</th><th>Registered</th><th class="r">Days open</th><th class="r">Amount due</th></tr></thead><tbody>
+${unpaid.map((s) => `<tr><td>${esc(s.ref)}</td><td>${esc(s.clientName)}<div class="muted">${esc(s.clientEmail)}</div></td><td>${esc(s.destination)}</td><td>${esc(day((s.createdAt || "").slice(0, 10)))}</td><td class="r">${s.createdAt ? Math.max(0, Math.floor((now - new Date(s.createdAt).getTime()) / 86400000)) : ""}</td><td class="r">${naira(s.estimatedPrice)}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">No outstanding payments. 🎉</td></tr>`}
+${unpaid.length ? `<tr><td colspan="5"><b>Total outstanding</b></td><td class="r"><b>${naira(outstanding)}</b></td></tr>` : ""}
+</tbody></table>
+
+<h2>Shipment register</h2>
+<table><thead><tr><th>Reference</th><th>Date</th><th>Client</th><th>Route</th><th>Service</th><th class="r">Weight</th><th>Status</th><th class="r">Value</th><th>Payment</th></tr></thead><tbody>
+${rows.map((s) => `<tr><td>${esc(s.ref)}</td><td>${esc(day((s.createdAt || "").slice(0, 10)))}</td><td>${esc(s.clientName)}</td><td>${esc(s.origin)} → ${esc(s.destination)}</td><td>${esc(s.service)}</td><td class="r">${esc(s.weight)} kg</td><td>${esc(s.status)}</td><td class="r">${naira(s.estimatedPrice)}</td><td class="${s.payment?.status === "paid" ? "green" : "red"}">${s.payment?.status === "paid" ? "Paid" : "Unpaid"}</td></tr>`).join("") || `<tr><td colspan="9" class="muted">No shipments in this period.</td></tr>`}
+</tbody></table>
+
+<footer><span>Hamsy-G Global Logistics Ltd · Confidential — for internal use</span><span>Generated from the Hamsy-G Admin Portal</span></footer>
+</div></body></html>`;
+
+  const w = window.open("", "_blank");
+  if (!w) { alert("Please allow pop-ups for this site to open the report."); return; }
+  w.document.open();
+  w.document.write(html);
+  w.document.close();
+}
+
+function ReportsView({ shipments, preparedBy }: { shipments: Shipment[]; preparedBy: string }) {
   const today = new Date().toISOString().slice(0, 10);
   const monthStart = today.slice(0, 8) + "01";
   const [from, setFrom] = useState(monthStart);
@@ -1032,7 +1141,10 @@ function ReportsView({ shipments }: { shipments: Shipment[] }) {
           <button onClick={() => { setFrom(today.slice(0, 4) + "-01-01"); setTo(today); }} className="border border-[#d4cbbf] bg-white px-3 py-2 hover:border-[#C9A84C]">This year</button>
           <button onClick={() => { setFrom(""); setTo(""); }} className="border border-[#d4cbbf] bg-white px-3 py-2 hover:border-[#C9A84C]">All time</button>
         </div>
-        <button onClick={download} disabled={rows.length === 0} className="btn-gold px-5 py-2.5 text-sm rounded-sm ml-auto disabled:opacity-50">⬇ Download Excel (CSV)</button>
+        <div className="flex gap-2 ml-auto">
+          <button onClick={() => openPrintableReport({ rows, from, to, preparedBy, byMonth, byService, byDestination, byStatus })} className="btn-gold px-5 py-2.5 text-sm rounded-sm">📄 Professional Report (PDF)</button>
+          <button onClick={download} disabled={rows.length === 0} className="border border-[#0B1929] text-[#0B1929] bg-white px-5 py-2.5 text-sm rounded-sm disabled:opacity-50">⬇ Excel (CSV)</button>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4 mb-6">
@@ -1660,7 +1772,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
           </div>
         )}
 
-        {tab === "reports" && <ReportsView shipments={shipments} />}
+        {tab === "reports" && <ReportsView shipments={shipments} preparedBy={me.name} />}
 
         {tab === "rates" && (
           <div className="bg-white border border-[#d4cbbf] p-8">
