@@ -11,6 +11,9 @@ export const DEFAULT_EXTRAS: ExtraDef[] = [
 ];
 
 const CACHE_KEY = "hgg_invoice_extras";
+const VAT_CACHE_KEY = "hgg_vat_percent";
+/** VAT % used before it became editable, and for shipments saved before then. */
+export const DEFAULT_VAT = 7.5;
 const BASE = `https://${projectId}.supabase.co/functions/v1/make-server-c153323d`;
 
 function readCache(): ExtraDef[] {
@@ -21,8 +24,15 @@ function readCache(): ExtraDef[] {
   return DEFAULT_EXTRAS;
 }
 
+function readVat(): number {
+  try { const v = Number(localStorage.getItem(VAT_CACHE_KEY)); if (localStorage.getItem(VAT_CACHE_KEY) !== null && Number.isFinite(v)) return v; } catch { /* storage blocked */ }
+  return DEFAULT_VAT;
+}
+
 let current: ExtraDef[] = readCache();
+let vatCurrent = readVat();
 const listeners = new Set<(x: ExtraDef[]) => void>();
+const vatListeners = new Set<(v: number) => void>();
 let loading: Promise<void> | null = null;
 
 export function setInvoiceExtras(x: ExtraDef[]) {
@@ -33,10 +43,22 @@ export function setInvoiceExtras(x: ExtraDef[]) {
 
 export const getInvoiceExtras = () => current;
 
+export function setVatPercent(v: number) {
+  vatCurrent = v;
+  try { localStorage.setItem(VAT_CACHE_KEY, String(v)); } catch { /* ignore */ }
+  vatListeners.forEach((l) => l(vatCurrent));
+}
+
+/** Today's VAT %. 0 means VAT is switched off. */
+export const getVatPercent = () => vatCurrent;
+
 export function refreshInvoiceExtras(): Promise<void> {
   loading ??= fetch(`${BASE}/invoice-extras`, { headers: { Authorization: `Bearer ${publicAnonKey}` } })
     .then((r) => (r.ok ? r.json() : null))
-    .then((d) => { if (Array.isArray(d?.extras)) setInvoiceExtras(d.extras); })
+    .then((d) => {
+      if (Array.isArray(d?.extras)) setInvoiceExtras(d.extras);
+      if (typeof d?.vatPercent === "number") setVatPercent(d.vatPercent);
+    })
     .catch(() => { /* keep cached or default */ })
     .finally(() => { loading = null; });
   return loading;
@@ -51,6 +73,19 @@ export function useInvoiceExtras(): ExtraDef[] {
   }, []);
   return x;
 }
+
+export function useVatPercent(): number {
+  const [v, setV] = useState(vatCurrent);
+  useEffect(() => {
+    vatListeners.add(setV);
+    refreshInvoiceExtras();
+    return () => { vatListeners.delete(setV); };
+  }, []);
+  return v;
+}
+
+/** "VAT (7.5%)" */
+export const vatLabel = (p: number) => `VAT (${p}%)`;
 
 /** "₦40,000.00 flat" or "2% of freight". */
 export const describeExtra = (d: ExtraDef) =>

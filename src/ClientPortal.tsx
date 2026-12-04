@@ -30,7 +30,7 @@ const fmtDate = (iso?: string) =>
 const isDelivered = (s: Shipment) => s.status === "Delivered";
 const isPaid = (s: Shipment) => s.payment?.status === "paid";
 const hasPrice = (s: Shipment) => s.estimatedPrice > 0;
-const amountDue = (s: Shipment) => invoiceTotals(s.estimatedPrice || 0, []).total;
+const amountDue = (s: Shipment) => invoiceTotals(s.estimatedPrice || 0, [], undefined, s.vatPercent).total;
 
 function statusColor(status: string) {
   if (status === "Delivered") return "bg-green-100 text-green-700";

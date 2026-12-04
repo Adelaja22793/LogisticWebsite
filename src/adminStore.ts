@@ -1,4 +1,4 @@
-import { getInvoiceExtras, type ExtraDef } from "./invoiceExtras";
+import { getInvoiceExtras, getVatPercent, DEFAULT_VAT, type ExtraDef } from "./invoiceExtras";
 // Shared data layer — talks to the Supabase edge function (supabase/functions/server).
 // Shipments and rates live in the database, so every device sees the same data.
 // Staff actions send a signed session token; the admin password never ships to the browser.
@@ -29,6 +29,8 @@ export type Shipment = {
   createdAt: string;
   steps: ShipmentStep[];
   estimatedPrice: number;
+  /** VAT % already included in estimatedPrice (missing = 7.5, from before VAT was editable). */
+  vatPercent?: number;
   createdBy?: string;
   updatedBy?: string;
   updatedAt?: string;
@@ -90,6 +92,8 @@ export type ShipmentPayment = {
   amount: number;
   extras: InvoiceExtra[];
   extraLines?: ExtraLine[];
+  /** VAT % charged (missing = 7.5). */
+  vatPercent?: number;
   reference: string;
   paidAt: string;
   channel?: string;
@@ -97,19 +101,21 @@ export type ShipmentPayment = {
 };
 
 /** Invoice maths — must match invoiceTotals() on the server, which decides the amount actually charged. */
-export function invoiceTotals(estimatedPrice: number, extras: InvoiceExtra[], defs: ExtraDef[] = getInvoiceExtras()) {
-  const freight = estimatedPrice / 1.075;
+// estimatedPrice already includes VAT at includedVat %: take it off to get the freight, add the add-ons,
+// then charge VAT at today's rate.
+export function invoiceTotals(estimatedPrice: number, extras: InvoiceExtra[], defs: ExtraDef[] = getInvoiceExtras(), includedVat: number = DEFAULT_VAT, vatPercent: number = getVatPercent()) {
+  const freight = estimatedPrice / (1 + includedVat / 100);
   const lines: ExtraLine[] = defs
     .filter((d) => extras.includes(d.id))
     .map((d) => ({ id: d.id, label: d.kind === "percent" ? `${d.label} (${d.amount}%)` : d.label, amount: Math.round((d.kind === "percent" ? freight * d.amount / 100 : d.amount) * 100) / 100 }));
   const extrasSum = lines.reduce((n, l) => n + l.amount, 0);
-  const vat = (freight + extrasSum) * 0.075;
+  const vat = (freight + extrasSum) * vatPercent / 100;
   const total = Math.round((freight + extrasSum + vat) * 100) / 100;
-  return { freight, lines, vat, total };
+  return { freight, lines, vat, total, vatPercent };
 }
 
-export async function saveInvoiceExtras(extras: ExtraDef[]): Promise<ExtraDef[]> {
-  return (await request<{ extras: ExtraDef[] }>("/admin/invoice-extras", { method: "PUT", body: JSON.stringify({ extras }) }, true)).extras;
+export async function saveInvoiceExtras(extras: ExtraDef[], vatPercent: number): Promise<{ extras: ExtraDef[]; vatPercent: number }> {
+  return request<{ extras: ExtraDef[]; vatPercent: number }>("/admin/invoice-extras", { method: "PUT", body: JSON.stringify({ extras, vatPercent }) }, true);
 }
 
 export type ShipmentPackage = {

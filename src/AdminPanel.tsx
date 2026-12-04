@@ -56,6 +56,7 @@ import {
 import DataTable, { type Column } from "./DataTable";
 import BackupPanel, { BackupReminder } from "./BackupPanel";
 import ExtrasManager from "./ExtrasManager";
+import { useVatPercent, vatLabel } from "./invoiceExtras";
 import AdminShell, { type IconName, type ShellNavItem } from "./AdminShell";
 import { useSiteContact, setSiteContact, getSiteContact, type SiteContact } from "./siteContact";
 import { waNumber, whatsAppLink, whatsAppText } from "./whatsapp";
@@ -94,13 +95,15 @@ function fmt(n: number) {
 function calcPrice(
   packages: ShipmentPackage[],
   service: "Air Freight" | "Sea Freight",
-  rateRow: ShippingRate | undefined
+  rateRow: ShippingRate | undefined,
+  vatPercent: number
 ) {
   const perKg = rateRow ? (service === "Air Freight" ? rateRow.air : rateRow.sea) : 0;
   const t = packageTotals(packages, service);
   const subtotal = t.chargeableKg * perKg;
-  const vat = subtotal * 0.075;
+  const vat = subtotal * vatPercent / 100;
   return {
+    vatPercent,
     pieces: t.pieces,
     actualKg: parseFloat(t.actualKg.toFixed(2)),
     volKg: parseFloat(t.volKg.toFixed(2)),
@@ -334,7 +337,8 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
   const selectedRate = rates.find((r) => r.id === form.rateId);
   const originCities = getCitiesForCountry(form.originCountry);
   const destinationCities = getCitiesForCountry(form.destinationCountry);
-  const pricing = calcPrice(packages, form.service, selectedRate);
+  const vatNow = useVatPercent();
+  const pricing = calcPrice(packages, form.service, selectedRate, vatNow);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -359,6 +363,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
       eta: form.eta,
       location: form.location,
       estimatedPrice: pricing.total,
+      vatPercent: pricing.vatPercent,
     }, notifyClient);
     setNotified(mail);
     if (fromEnquiry && fromEnquiry.status !== "handled") {
@@ -632,7 +637,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
         <div className="border-t border-white/10 pt-4 space-y-1.5">
           {[
             ["Freight Subtotal", fmt(pricing.subtotal)],
-            ["VAT (7.5%)", fmt(pricing.vat)],
+            [vatLabel(pricing.vatPercent), fmt(pricing.vat)],
           ].map(([l, v]) => (
             <div key={l as string} className="flex justify-between text-sm">
               <span className="text-white/50">{l as string}</span>
@@ -849,7 +854,7 @@ const PAY_METHODS = ["Bank transfer", "Cash", "POS"] as const;
 
 function PaymentPanel({ shipment, onChanged }: { shipment: Shipment; onChanged: (s: Shipment) => void }) {
   const p = shipment.payment?.status === "paid" ? shipment.payment : null;
-  const due = invoiceTotals(shipment.estimatedPrice || 0, []).total;
+  const due = invoiceTotals(shipment.estimatedPrice || 0, [], undefined, shipment.vatPercent).total;
   const [open, setOpen] = useState(false);
   const [method, setMethod] = useState<(typeof PAY_METHODS)[number]>("Bank transfer");
   const [amount, setAmount] = useState(String(Math.round(due * 100) / 100));

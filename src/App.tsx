@@ -4,7 +4,7 @@ import { waNumber } from "./whatsapp";
 import AdminPanel from "./AdminPanel";
 import ClientPortal from "./ClientPortal";
 import BankTransferBox from "./BankTransferBox";
-import { useInvoiceExtras, describeExtra } from "./invoiceExtras";
+import { useInvoiceExtras, useVatPercent, vatLabel, describeExtra, DEFAULT_VAT } from "./invoiceExtras";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
 import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession } from "./adminStore";
 
@@ -899,7 +899,8 @@ function EnquiryModal({ onClose, prefill }: { onClose: () => void; prefill?: { n
   const perKg = rate ? (form.service === "Air Freight" ? rate.air : rate.sea) : 0;
   const belowMin = rate ? chargeableKg > 0 && chargeableKg < rate.minKg : false;
   const subtotal = Math.max(chargeableKg, rate?.minKg ?? 0) * perKg;
-  const vat = subtotal * 0.075;
+  const vatPercent = useVatPercent();
+  const vat = subtotal * vatPercent / 100;
   const total = subtotal + vat;
   const hasEstimate = rate && chargeableKg > 0;
 
@@ -925,7 +926,7 @@ function EnquiryModal({ onClose, prefill }: { onClose: () => void; prefill?: { n
         .join("\n"),
       totals: `${packages.length} package type${packages.length > 1 ? "s" : ""}, ${totalPieces} piece${totalPieces > 1 ? "s" : ""} · actual ${actualKg.toFixed(2)} kg · volumetric ${volKg.toFixed(2)} kg`,
       chargeableWeight: chargeableKg ? `${chargeableKg.toFixed(2)} kg` : "",
-      estimate: hasEstimate ? `${naira(total)} (${rate!.route}, ₦${perKg.toLocaleString("en-NG")}/kg incl. 7.5% VAT)` : "",
+      estimate: hasEstimate ? `${naira(total)} (${rate!.route}, ₦${perKg.toLocaleString("en-NG")}/kg${vatPercent > 0 ? ` incl. ${vatPercent}% VAT` : ""})` : "",
       cargo: form.cargo,
       notes: form.notes,
       receiveBy: form.receiveBy === "door" ? "Doorstep delivery" : form.receiveBy === "pickup" ? "Office pick-up" : "",
@@ -1137,7 +1138,7 @@ function EnquiryModal({ onClose, prefill }: { onClose: () => void; prefill?: { n
           {hasEstimate ? (
             <div className="border-t border-white/10 pt-4 space-y-1.5">
               <div className="flex justify-between text-sm"><span className="text-white/50">Freight Subtotal</span><span className="text-white mono">{naira(subtotal)}</span></div>
-              <div className="flex justify-between text-sm"><span className="text-white/50">VAT (7.5%)</span><span className="text-white mono">{naira(vat)}</span></div>
+              <div className="flex justify-between text-sm"><span className="text-white/50">{vatLabel(vatPercent)}</span><span className="text-white mono">{naira(vat)}</span></div>
               <div className="flex justify-between text-base font-bold pt-2 border-t border-white/10">
                 <span className="text-white">Estimated Total</span>
                 <span className="text-[#C9A84C] mono text-lg">{naira(total)}</span>
@@ -1244,16 +1245,19 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
   const chargeableKg = totals ? totals.chargeableKg : 0;
 
   const perKg = shipment && shipment.estimatedPrice > 0 && chargeableKg > 0
-    ? parseFloat(((shipment.estimatedPrice / 1.075) / chargeableKg).toFixed(4))
+    ? parseFloat(((shipment.estimatedPrice / (1 + (shipment.vatPercent ?? DEFAULT_VAT) / 100)) / chargeableKg).toFixed(4))
     : 0;
 
   // Same maths the server uses to decide the amount charged
   const effectiveExtras: InvoiceExtra[] = paid ? paid.extras : extras;
-  const inv = invoiceTotals(shipment?.estimatedPrice || 0, effectiveExtras, extraDefs);
+  // A paid invoice shows the VAT rate it was paid at; an unpaid one uses today's rate.
+  const vatNow = useVatPercent();
+  const vatPct = paid ? (paid.vatPercent ?? DEFAULT_VAT) : vatNow;
+  const inv = invoiceTotals(shipment?.estimatedPrice || 0, effectiveExtras, extraDefs, shipment?.vatPercent, vatPct);
   const freightSubtotal = inv.freight;
   // A paid invoice shows add-ons at the price they were paid at, even if prices changed since.
   const extraLines = paid?.extraLines ?? inv.lines;
-  const vat = paid?.extraLines ? (freightSubtotal + paid.extraLines.reduce((n, l) => n + l.amount, 0)) * 0.075 : inv.vat;
+  const vat = paid?.extraLines ? (freightSubtotal + paid.extraLines.reduce((n, l) => n + l.amount, 0)) * vatPct / 100 : inv.vat;
   const total = paid ? paid.amount : inv.total;
   // Add-ons to offer: switched-on ones, or (on a paid invoice) the ones that were paid for.
   const offeredExtras = paid
@@ -1264,7 +1268,7 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
     ? [
         [`${shipment.service} — ${chargeableKg.toFixed(2)}kg × ₦${perKg.toLocaleString("en-NG", { maximumFractionDigits: 2 })}/kg`, freightSubtotal],
         ...extraLines.map((l) => [l.label, l.amount] as [string, number]),
-        ["VAT (7.5%)", vat],
+        ...(vatPct > 0 ? [[vatLabel(vatPct), vat] as [string, number]] : []),
       ]
     : [];
 

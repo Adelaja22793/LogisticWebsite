@@ -135,6 +135,8 @@ type Shipment = {
   createdAt: string;
   steps: ShipmentStep[];
   estimatedPrice: number;
+  /** VAT % already included in estimatedPrice when it was worked out (missing = 7.5). */
+  vatPercent?: number;
   packages?: ShipmentPackage[];
   payment?: ShipmentPayment;
   delivery?: ShipmentDelivery;
@@ -331,6 +333,8 @@ type ShipmentPayment = {
   amount: number; // naira
   extras: InvoiceExtra[];
   extraLines?: ExtraLine[];
+  /** VAT % charged on this payment (missing = 7.5, the rate before VAT became editable). */
+  vatPercent?: number;
   reference: string;
   paidAt: string;
   channel?: string; // card, bank_transfer, ussd… (Paystack)
@@ -345,6 +349,7 @@ type PaymentRecord = {
   amountKobo: number;
   extras: InvoiceExtra[];
   extraLines?: ExtraLine[];
+  vatPercent?: number;
   status: "pending" | "paid" | "failed" | "abandoned" | "amount_mismatch";
   createdAt: string;
   paidAt?: string;
@@ -627,7 +632,7 @@ app.get(`${P}/site-contact`, async (c) => {
 // Invoice add-ons customers can tick (packaging, insurance…). Switched-off ones are sent too, so old receipts can show them.
 app.get(`${P}/invoice-extras`, async (c) => {
   try {
-    return c.json({ extras: await getExtras() });
+    return c.json({ extras: await getExtras(), vatPercent: await getVatPercent() });
   } catch (e) {
     console.log("GET /invoice-extras failed:", e);
     return c.json({ error: "Could not load add-ons" }, 500);
@@ -809,7 +814,17 @@ app.post(`${P}/enquiries`, async (c) => {
 
 // ─── Invoice totals & Paystack payments ───────────────────────────────────────
 
-const VAT_RATE = 0.075;
+// VAT % added to invoices. Staff change it in admin → Rates & Add-ons; 0 means VAT is off.
+const VAT_KEY = "settings:vat";
+const DEFAULT_VAT = 7.5;
+async function getVatPercent(): Promise<number> {
+  const v = (await kv.get(VAT_KEY)) as { percent?: number } | undefined;
+  return typeof v?.percent === "number" ? v.percent : DEFAULT_VAT;
+}
+const asVat = (v: unknown): number | undefined => {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN;
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? Math.round(n * 100) / 100 : undefined;
+};
 
 // ─── Invoice add-ons (staff set them in admin → Invoice Add-ons) ─────────────
 type ExtraDef = { id: string; label: string; kind: "flat" | "percent"; amount: number; enabled: boolean; note?: string };
@@ -822,16 +837,17 @@ async function getExtras(): Promise<ExtraDef[]> {
   return ((await kv.get(EXTRAS_KEY)) as ExtraDef[] | undefined) ?? DEFAULT_EXTRAS;
 }
 
-/** Same maths as the customer invoice: estimatedPrice already includes 7.5% VAT on freight. */
-function invoiceTotals(estimatedPrice: number, extras: InvoiceExtra[], defs: ExtraDef[]) {
-  const freight = estimatedPrice / (1 + VAT_RATE);
+/** Same maths as the customer invoice. estimatedPrice already includes VAT at includedVat %, so that is
+ *  taken off to get the freight; then add-ons are added and VAT is charged at today's rate (vatPercent). */
+function invoiceTotals(estimatedPrice: number, extras: InvoiceExtra[], defs: ExtraDef[], includedVat = DEFAULT_VAT, vatPercent = DEFAULT_VAT) {
+  const freight = estimatedPrice / (1 + includedVat / 100);
   const lines: ExtraLine[] = defs
     .filter((d) => extras.includes(d.id))
     .map((d) => ({ id: d.id, label: d.kind === "percent" ? `${d.label} (${d.amount}%)` : d.label, amount: Math.round((d.kind === "percent" ? freight * d.amount / 100 : d.amount) * 100) / 100 }));
   const extrasSum = lines.reduce((n, l) => n + l.amount, 0);
-  const vat = (freight + extrasSum) * VAT_RATE;
+  const vat = (freight + extrasSum) * vatPercent / 100;
   const total = Math.round((freight + extrasSum + vat) * 100) / 100;
-  return { freight, lines, vat, total };
+  return { freight, lines, vat, total, vatPercent };
 }
 
 /** Keeps only add-ons that exist and are switched on. */
@@ -875,7 +891,7 @@ async function finalizePayment(reference: string): Promise<PaymentRecord | null>
       const s: Shipment | undefined = await kv.get(key);
       if (s) {
         s.payment = {
-          status: "paid", method: "paystack", amount: record.amount, extras: record.extras, extraLines: record.extraLines,
+          status: "paid", method: "paystack", amount: record.amount, extras: record.extras, extraLines: record.extraLines, vatPercent: record.vatPercent,
           reference, paidAt: record.paidAt!, channel: record.channel,
         };
         await kv.set(key, s);
@@ -925,11 +941,12 @@ app.post(`${P}/payments/initialize`, async (c) => {
 
     const defs = await getExtras();
     const extras = sanitizeExtras(b.extras, defs);
-    const { total, lines } = invoiceTotals(s.estimatedPrice, extras, defs);
+    const vatPercent = await getVatPercent();
+    const { total, lines } = invoiceTotals(s.estimatedPrice, extras, defs, s.vatPercent, vatPercent);
     const reference = `HGGPAY-${Date.now().toString(36).toUpperCase()}-${b64url(crypto.getRandomValues(new Uint8Array(4))).replace(/[-_]/g, "X").toUpperCase()}`;
     const record: PaymentRecord = {
       reference, shipmentRef: s.ref, email, amount: total, amountKobo: Math.round(total * 100),
-      extras, extraLines: lines, status: "pending", createdAt: new Date().toISOString(),
+      extras, extraLines: lines, vatPercent, status: "pending", createdAt: new Date().toISOString(),
     };
     await kv.set(paymentKey(reference), record);
     // Keep the email for invoices and updates when the shipment didn't have one.
@@ -1007,7 +1024,7 @@ About the company:
 - Services: International Air Freight, International Sea Freight (FCL and LCL), Cargo Packaging, Cargo Warehousing, Doorstep Delivery at destination, Office Pick-Up at destination offices.
 - Process: 1) Make an enquiry, 2) Drop off cargo at our Lagos warehouse (we inspect, weigh and package), 3) We handle documentation (NDLEA clearance, export docs, manifests), 4) In transit with online tracking, 5) Destination clearance by our broker, 6) Doorstep delivery or office pick-up.
 - Contact: info@hamsygglobal.com · Office: Lagos, Nigeria · Hours: Mon–Sat, 8am–6pm WAT.
-- Pricing: per kg, based on chargeable weight = the greater of actual weight and volumetric weight (L×W×H in cm ÷ 5000 for air, ÷ 1000 for sea), plus 7.5% VAT. Rates exclude duties, taxes, destination charges and packaging. A minimum weight applies per route.
+- Pricing: per kg, based on chargeable weight = the greater of actual weight and volumetric weight (L×W×H in cm ÷ 5000 for air, ÷ 1000 for sea), plus VAT (estimate_price gives the current rate). Rates exclude duties, taxes, destination charges and packaging. A minimum weight applies per route.
 - Tracking references look like HGG-2026-AB12CD.
 
 How to help:
@@ -1122,12 +1139,13 @@ async function runChatTool(name: string, input: any, clientEmail?: string | null
     const perKg = service === "Air Freight" ? rate.air : rate.sea;
     const chargeable = Math.max(actual, vol, rate.minKg);
     const subtotal = chargeable * perKg;
-    const vat = subtotal * 0.075;
+    const vatPct = await getVatPercent();
+    const vat = subtotal * vatPct / 100;
     return {
       found: true, route: rate.route, service, pieces,
       actual_kg: +actual.toFixed(2), volumetric_kg: +vol.toFixed(2), chargeable_kg: +chargeable.toFixed(2),
       minimum_kg: rate.minKg, rate_per_kg_ngn: perKg,
-      subtotal_ngn: Math.round(subtotal), vat_ngn: Math.round(vat), total_ngn: Math.round(subtotal + vat),
+      subtotal_ngn: Math.round(subtotal), vat_percent: vatPct, vat_ngn: Math.round(vat), total_ngn: Math.round(subtotal + vat),
       note: "Estimate only; excludes duties, taxes, destination charges and packaging.",
     };
   }
@@ -1886,6 +1904,7 @@ app.post(`${P}/admin/shipments`, async (c) => {
       createdAt: new Date().toISOString(),
       steps: STEP_LABELS.map((label, i) => ({ label, done: i === 0, date: i === 0 ? todayLabel() : "—" })),
       estimatedPrice: num(b.estimatedPrice),
+      vatPercent: asVat(b.vatPercent) ?? await getVatPercent(),
       createdBy: who(c),
     };
     await kv.set(shipmentKey(ref), shipment);
@@ -1934,10 +1953,10 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
     if (b.markPaidOffline) {
       const defs = await getExtras();
       const extras = sanitizeExtras(b.markPaidOffline.extras, defs);
-      const t = invoiceTotals(existing.estimatedPrice || 0, extras, defs);
+      const t = invoiceTotals(existing.estimatedPrice || 0, extras, defs, existing.vatPercent, await getVatPercent());
       const amount = num(b.markPaidOffline.amount) || t.total;
       updated.payment = {
-        status: "paid", method: "offline", amount, extras, extraLines: t.lines,
+        status: "paid", method: "offline", amount, extras, extraLines: t.lines, vatPercent: t.vatPercent,
         reference: str(b.markPaidOffline.reference, 80) || "OFFLINE",
         paidAt: new Date().toISOString(), recordedBy: who(c),
       };
@@ -2117,8 +2136,15 @@ app.put(`${P}/admin/invoice-extras`, async (c) => {
       if (kind === "percent" && amount > 100) return c.json({ error: `"${label}" can't be more than 100%` }, 400);
       next.push({ id, label, kind, amount, enabled: x?.enabled !== false, ...(str(x?.note, 140) && { note: str(x?.note, 140) }) });
     }
+    const vatNext = b.vatPercent === undefined ? undefined : asVat(b.vatPercent);
+    if (b.vatPercent !== undefined && vatNext === undefined) return c.json({ error: "VAT must be between 0 and 100%" }, 400);
     const before = await getExtras();
+    const vatBefore = await getVatPercent();
     await kv.set(EXTRAS_KEY, next);
+    if (vatNext !== undefined && vatNext !== vatBefore) {
+      await kv.set(VAT_KEY, { percent: vatNext });
+      await logBy(c, "rates", "VAT", "Changed VAT", [`${vatBefore ? `${vatBefore}%` : "Off"} → ${vatNext ? `${vatNext}%` : "Off"}`]);
+    }
     const show = (d: ExtraDef) => `${d.label}: ${d.kind === "percent" ? `${d.amount}% of freight` : fmtNaira(d.amount)}${d.enabled ? "" : " (off)"}`;
     const prev = new Map(before.map((d) => [d.id, d]));
     const changes: string[] = [];
@@ -2130,7 +2156,7 @@ app.put(`${P}/admin/invoice-extras`, async (c) => {
     }
     for (const o of prev.values()) changes.push(`Removed ${o.label}`);
     if (changes.length) await logBy(c, "rates", "EXTRAS", "Changed invoice add-ons", changes);
-    return c.json({ extras: next });
+    return c.json({ extras: next, vatPercent: vatNext ?? vatBefore });
   } catch (e) {
     console.log("PUT /admin/invoice-extras failed:", e);
     return c.json({ error: "Could not save add-ons" }, 500);
