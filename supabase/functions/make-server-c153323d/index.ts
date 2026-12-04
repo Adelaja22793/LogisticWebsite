@@ -192,6 +192,122 @@ const podImage = (v: unknown): string | undefined =>
   typeof v === "string" && v.length <= 800_000 && POD_IMAGE_RE.test(v) ? v : undefined;
 const podKey = (ref: string) => `pod:${ref.trim().toUpperCase()}`;
 
+// ─── Delivery photo storage ──────────────────────────────────────────────────
+// Photos and signatures are kept in Supabase Storage (private bucket "pod-images"), not in the
+// database, so they don't use up database space. The database only keeps where each file is.
+// Older deliveries saved before this change still have the image inside the record; they are
+// moved to storage the first time they are opened. If storage is unavailable, images are
+// kept in the record as before so a delivery is never lost.
+const POD_BUCKET = "pod-images";
+type PodRecord = PodImages & { photoPath?: string; signaturePath?: string };
+let bucketReady: Promise<boolean> | null = null;
+
+function ensureBucket(): Promise<boolean> {
+  bucketReady ??= (async () => {
+    const st = db().storage;
+    const { data } = await st.getBucket(POD_BUCKET);
+    if (data) return true;
+    const { error } = await st.createBucket(POD_BUCKET, { public: false });
+    if (error && !/exist/i.test(error.message)) throw new Error(error.message);
+    return true;
+  })().catch((e) => { console.log("Photo storage unavailable:", e); bucketReady = null; return false; });
+  return bucketReady;
+}
+
+function dataUrlToBytes(dataUrl: string): { bytes: Uint8Array; type: string; ext: string } {
+  const m = dataUrl.match(/^data:(image\/\w+);base64,(.*)$/);
+  if (!m) throw new Error("Not an image");
+  const [, type, b64] = m;
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return { bytes, type, ext: type.split("/")[1] === "jpeg" ? "jpg" : type.split("/")[1] };
+}
+
+function bytesToDataUrl(bytes: Uint8Array, type: string): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return `data:${type};base64,${btoa(bin)}`;
+}
+
+/** Uploads one image; returns its storage path, or null when storage isn't available. */
+async function storePodImage(ref: string, kind: "photo" | "signature", dataUrl: string): Promise<string | null> {
+  if (!(await ensureBucket())) return null;
+  const { bytes, type, ext } = dataUrlToBytes(dataUrl);
+  const path = `${ref.trim().toUpperCase()}/${kind}-${Date.now()}.${ext}`;
+  const { error } = await db().storage.from(POD_BUCKET).upload(path, bytes, { contentType: type, upsert: true });
+  if (error) { console.log("Photo upload failed:", error.message); return null; }
+  return path;
+}
+
+async function readPodImage(path: string): Promise<string | undefined> {
+  const { data, error } = await db().storage.from(POD_BUCKET).download(path);
+  if (error || !data) { console.log("Photo download failed:", path, error?.message); return undefined; }
+  return bytesToDataUrl(new Uint8Array(await data.arrayBuffer()), data.type || (path.endsWith(".png") ? "image/png" : "image/jpeg"));
+}
+
+async function removePodFiles(paths: (string | undefined)[]) {
+  const list = paths.filter((p): p is string => !!p);
+  if (!list.length) return;
+  const { error } = await db().storage.from(POD_BUCKET).remove(list);
+  if (error) console.log("Photo delete failed:", error.message);
+}
+
+/**
+ * Saves one image slot. `next` is a new data URL, null to remove, or undefined to keep what's there.
+ * Returns the slot's new stored form.
+ */
+async function savePodSlot(ref: string, kind: "photo" | "signature", next: string | null | undefined, prev: PodRecord) {
+  const pathKey = kind === "photo" ? "photoPath" : "signaturePath";
+  if (next === undefined) return { inline: prev[kind], path: prev[pathKey] };
+  await removePodFiles([prev[pathKey]]);
+  if (next === null) return { inline: undefined, path: undefined };
+  const path = await storePodImage(ref, kind, next);
+  return path ? { inline: undefined, path } : { inline: next, path: undefined };
+}
+
+async function writePod(ref: string, photo: string | null | undefined, signature: string | null | undefined): Promise<{ hasPhoto: boolean; hasSignature: boolean }> {
+  const prev: PodRecord = (await kv.get(podKey(ref))) ?? {};
+  const p = await savePodSlot(ref, "photo", photo, prev);
+  const sg = await savePodSlot(ref, "signature", signature, prev);
+  const rec: PodRecord = {};
+  if (p.inline) rec.photo = p.inline;
+  if (p.path) rec.photoPath = p.path;
+  if (sg.inline) rec.signature = sg.inline;
+  if (sg.path) rec.signaturePath = sg.path;
+  await kv.set(podKey(ref), rec);
+  return { hasPhoto: !!(p.inline || p.path), hasSignature: !!(sg.inline || sg.path) };
+}
+
+/** The photo and signature as data URLs. Moves older in-record images into storage on the way. */
+async function readPod(ref: string): Promise<PodImages> {
+  const rec: PodRecord | undefined = await kv.get(podKey(ref));
+  if (!rec) return {};
+  if (rec.photo || rec.signature) {
+    try {
+      const moved: PodRecord = { ...rec };
+      for (const kind of ["photo", "signature"] as const) {
+        const inline = rec[kind];
+        if (!inline) continue;
+        const path = await storePodImage(ref, kind, inline);
+        if (path) { delete moved[kind]; moved[kind === "photo" ? "photoPath" : "signaturePath"] = path; }
+      }
+      if (moved.photo !== rec.photo || moved.signature !== rec.signature) await kv.set(podKey(ref), moved);
+    } catch (e) { console.log("Moving photo to storage failed:", e); }
+  }
+  const [photo, signature] = await Promise.all([
+    rec.photo ?? (rec.photoPath ? readPodImage(rec.photoPath) : undefined),
+    rec.signature ?? (rec.signaturePath ? readPodImage(rec.signaturePath) : undefined),
+  ]);
+  return { ...(photo && { photo }), ...(signature && { signature }) };
+}
+
+async function deletePod(ref: string) {
+  const rec: PodRecord | undefined = await kv.get(podKey(ref));
+  if (rec) await removePodFiles([rec.photoPath, rec.signaturePath]);
+  await kv.del(podKey(ref));
+}
+
 type ShipmentPackage = { label: string; weight: number; quantity: number; dimensions: { l: number; w: number; h: number } };
 
 function sanitizePackages(v: unknown): ShipmentPackage[] {
@@ -1305,7 +1421,7 @@ app.get(`${P}/client/shipments/:ref/pod`, async (c) => {
     const email = c.get("clientEmail") as string;
     const s: Shipment | undefined = await kv.get(shipmentKey(c.req.param("ref")));
     if (!s || !matchesClient(email, s.clientEmail, s.clientPhone)) return c.json({ error: "Shipment not found" }, 404);
-    const images: PodImages = (await kv.get(podKey(s.ref))) ?? {};
+    const images = await readPod(s.ref);
     return c.json({ delivery: s.delivery ?? null, ...images });
   } catch (e) {
     console.log("GET /client/shipments/:ref/pod failed:", e);
@@ -1777,24 +1893,20 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
     // Proof of delivery: { receivedBy, note, photo?, signature? } to record, null to remove.
     if (b.delivery === null) {
       delete updated.delivery;
-      await kv.del(podKey(existing.ref));
+      await deletePod(existing.ref);
     } else if (b.delivery && typeof b.delivery === "object") {
-      const prev: PodImages = (await kv.get(podKey(existing.ref))) ?? {};
-      const images: PodImages = {
-        photo: b.delivery.photo === null ? undefined : podImage(b.delivery.photo) ?? prev.photo,
-        signature: b.delivery.signature === null ? undefined : podImage(b.delivery.signature) ?? prev.signature,
-      };
       if (b.delivery.photo && !podImage(b.delivery.photo)) return c.json({ error: "The delivery photo is too large or not an image." }, 400);
       if (b.delivery.signature && !podImage(b.delivery.signature)) return c.json({ error: "The signature image is not valid." }, 400);
+      const slot = (v: unknown) => (v === null ? null : podImage(v));
+      const has = await writePod(existing.ref, slot(b.delivery.photo), slot(b.delivery.signature));
       updated.delivery = {
         receivedBy: str(b.delivery.receivedBy, 120),
         note: str(b.delivery.note, 500),
         deliveredAt: existing.delivery?.deliveredAt || new Date().toISOString(),
-        hasPhoto: !!images.photo,
-        hasSignature: !!images.signature,
+        hasPhoto: has.hasPhoto,
+        hasSignature: has.hasSignature,
         recordedBy: who(c),
       };
-      await kv.set(podKey(existing.ref), images);
     }
     await kv.set(key, updated);
     // Email the customer when the status, location or ETA changed, unless staff ticked it off.
@@ -1845,8 +1957,7 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
 
 app.get(`${P}/admin/shipments/:ref/pod`, async (c) => {
   try {
-    const images: PodImages = (await kv.get(podKey(c.req.param("ref")))) ?? {};
-    return c.json(images);
+    return c.json(await readPod(c.req.param("ref")));
   } catch (e) {
     console.log("GET /admin/shipments/:ref/pod failed:", e);
     return c.json({ error: "Could not load proof of delivery" }, 500);
@@ -1880,11 +1991,48 @@ app.get(`${P}/admin/activity`, async (c) => {
   }
 });
 
+// ─── Backup (owners only) ────────────────────────────────────────────────────
+// One JSON file with every saved record: shipments, enquiries, customers, staff, rates,
+// settings and the activity log. Delivery photos are not included (they live in photo storage);
+// the file lists which shipments have them. Sign-in attempt counters and one-time codes are left out.
+const BACKUP_SKIP = ["ratelimit:", "clientotp:"];
+const LAST_BACKUP_KEY = "settings:lastBackup";
+
+app.get(`${P}/admin/backup`, async (c) => {
+  if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can download a backup." }, 403);
+  try {
+    const rows: { key: string; value: unknown }[] = (await kv.pages("", "value"))
+      .filter((r) => !BACKUP_SKIP.some((p) => r.key.startsWith(p)) && r.key !== LAST_BACKUP_KEY);
+    const count = (p: string) => rows.filter((r) => r.key.startsWith(p)).length;
+    const at = new Date().toISOString();
+    const counts = {
+      shipments: count("shipment:"), enquiries: count("enquiry:"), customerProfiles: count("clientprofile:"),
+      staff: count("staff:"), activityEntries: count("log:"), deliveriesWithPhotos: count("pod:"),
+    };
+    await kv.set(LAST_BACKUP_KEY, { at, by: who(c), counts });
+    await logBy(c, "settings", "backup", "Downloaded a backup", [`${counts.shipments} shipments, ${counts.enquiries} enquiries, ${rows.length} records in total`]);
+    return c.json({ app: "hamsy-g-backup", version: 1, createdAt: at, createdBy: who(c), counts, records: rows });
+  } catch (e) {
+    console.log("GET /admin/backup failed:", e);
+    return c.json({ error: "Could not create the backup. Please try again." }, 500);
+  }
+});
+
+app.get(`${P}/admin/backup/status`, async (c) => {
+  if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can see backups." }, 403);
+  try {
+    return c.json({ last: (await kv.get(LAST_BACKUP_KEY)) ?? null });
+  } catch (e) {
+    console.log("GET /admin/backup/status failed:", e);
+    return c.json({ error: "Could not check backups." }, 500);
+  }
+});
+
 app.delete(`${P}/admin/shipments/:ref`, async (c) => {
   try {
     const gone: Shipment | undefined = await kv.get(shipmentKey(c.req.param("ref")));
     await kv.del(shipmentKey(c.req.param("ref")));
-    await kv.del(podKey(c.req.param("ref")));
+    await deletePod(c.req.param("ref"));
     await logBy(c, "shipment", c.req.param("ref"), "Deleted shipment", gone ? [`Client: ${gone.clientName}`, `Status was: ${gone.status}`] : []);
     return c.json({ ok: true });
   } catch (e) {

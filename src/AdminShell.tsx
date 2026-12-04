@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 export type IconName =
   | "dashboard" | "plus" | "package" | "inbox" | "tag" | "chart" | "globe" | "users" | "history"
-  | "menu" | "close" | "logout" | "key" | "back" | "collapse" | "more";
+  | "menu" | "close" | "logout" | "key" | "back" | "collapse" | "more" | "download";
 
 const PATHS: Record<IconName, string> = {
   dashboard: "M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z",
@@ -23,6 +23,7 @@ const PATHS: Record<IconName, string> = {
   back: "M19 12H5M12 19l-7-7 7-7",
   collapse: "M15 18l-6-6 6-6",
   more: "M5 12h.01M12 12h.01M19 12h.01",
+  download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3",
 };
 
 export function Icon({ name, size = 18, className = "" }: { name: IconName; size?: number; className?: string }) {

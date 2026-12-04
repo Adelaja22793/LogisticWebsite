@@ -362,6 +362,26 @@ export async function loadActivity(days: number): Promise<ActivityEntry[]> {
   return (await request<{ entries: ActivityEntry[] }>(`/admin/activity?days=${days}`, {}, true)).entries;
 }
 
+// ─── Backups (owners only) ───────────────────────────────────────────────────
+
+export type BackupInfo = { at: string; by: string; counts: Record<string, number> };
+
+export async function loadBackupStatus(): Promise<BackupInfo | null> {
+  return (await request<{ last: BackupInfo | null }>("/admin/backup/status", {}, true)).last;
+}
+
+/** Fetches every record and saves it to the device as one .json file. */
+export async function downloadBackup(): Promise<{ fileName: string; counts: Record<string, number> }> {
+  const data = await request<{ createdAt: string; counts: Record<string, number> }>("/admin/backup", {}, true);
+  const fileName = `hamsy-g-backup-${data.createdAt.slice(0, 10)}.json`;
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = fileName;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return { fileName, counts: data.counts };
+}
+
 export async function deleteShipment(ref: string): Promise<void> {
   await request(`/admin/shipments/${encodeURIComponent(ref)}`, { method: "DELETE" }, true);
 }

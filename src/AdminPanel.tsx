@@ -51,6 +51,7 @@ import {
   deleteEnquiry,
 } from "./adminStore";
 import DataTable, { type Column } from "./DataTable";
+import BackupPanel, { BackupReminder } from "./BackupPanel";
 import AdminShell, { type IconName, type ShellNavItem } from "./AdminShell";
 import { useSiteContact, setSiteContact, getSiteContact, type SiteContact } from "./siteContact";
 import { waNumber, whatsAppLink, whatsAppText } from "./whatsapp";
@@ -2680,7 +2681,7 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
 // ─── Admin Panel ──────────────────────────────────────────────────────────────
 
 type NavItem = ShellNavItem & { id: Tab; icon: IconName };
-type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "reports" | "staff" | "activity" | "contact";
+type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "reports" | "staff" | "activity" | "contact" | "backup";
 
 export default function AdminPanel({ onExit }: { onExit: () => void }) {
   const [authed, setAuthed] = useState(() => isLoggedIn());
@@ -2726,7 +2727,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
     ] },
     { title: "Settings", items: [
       { id: "contact", label: "Website Details", icon: "globe" },
-      ...(isOwner ? [{ id: "staff" as Tab, label: "Staff Accounts", icon: "users" as IconName }, { id: "activity" as Tab, label: "Activity Log", icon: "history" as IconName }] : []),
+      ...(isOwner ? [{ id: "staff" as Tab, label: "Staff Accounts", icon: "users" as IconName }, { id: "activity" as Tab, label: "Activity Log", icon: "history" as IconName }, { id: "backup" as Tab, label: "Backup", icon: "download" as IconName }] : []),
     ] },
   ];
   const current = groups.flatMap((g) => g.items).find((i) => i.id === tab);
@@ -2760,6 +2761,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
                 <span className="text-[#C9A84C] text-xs font-semibold uppercase tracking-wide">View →</span>
               </button>
             )}
+            {isOwner && <BackupReminder onOpen={() => setTab("backup")} />}
             <DashboardStats shipments={shipments} />
             <div className="bg-white border border-[#d4cbbf] p-6">
               <div className="flex items-center justify-between mb-5">
@@ -2852,6 +2854,8 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
         {tab === "reports" && <ReportsView shipments={shipments} preparedBy={me.name} showProfit={me.role === "owner"} />}
 
         {tab === "contact" && <SiteContactEditor />}
+
+        {tab === "backup" && isOwner && <BackupPanel />}
 
         {tab === "rates" && (
           <div className="bg-white border border-[#d4cbbf] p-8">
