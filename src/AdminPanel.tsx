@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { shrinkImage, SignaturePad, PodViewer, podDate } from "./ProofOfDelivery";
 import { buildWaybillHtml, buildLabelsHtml, buildManyLabelsHtml, type Receiver } from "./waybill";
 import {
+  saveSiteContact,
   loadShipments,
   createShipment,
   updateShipment,
@@ -49,6 +50,7 @@ import {
   setEnquiryStatus,
   deleteEnquiry,
 } from "./adminStore";
+import { useSiteContact, setSiteContact, getSiteContact, type SiteContact } from "./siteContact";
 import { waNumber, whatsAppLink, whatsAppText } from "./whatsapp";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry, rateForCountry, parsePlace } from "./shippingData";
 
@@ -728,6 +730,85 @@ function WhatsAppButton({ shipment, kind, label }: {
   );
 }
 
+// ─── Website contact details ─────────────────────────────────────────────────
+
+function SiteContactEditor() {
+  const live = useSiteContact();
+  const [form, setForm] = useState<SiteContact>(live);
+  const [touched, setTouched] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  // Fill the form with the saved details once they arrive, unless staff already started typing.
+  useEffect(() => { if (!touched) setForm(live); }, [live, touched]);
+
+  const set = (k: keyof SiteContact, v: string) => { setTouched(true); setMsg(null); setForm((f) => ({ ...f, [k]: v })); };
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true); setMsg(null);
+    try {
+      const saved = await saveSiteContact(form);
+      setSiteContact(saved);
+      setTouched(false);
+      setMsg({ ok: true, text: "Saved. The website now shows these details." });
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : "Could not save." });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const input = "w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white focus:outline-none focus:border-[#C9A84C]";
+  const label = "text-xs text-[#4a5568] uppercase tracking-wide block mb-1";
+  const wa = waNumber(form.whatsapp);
+  return (
+    <div className="grid lg:grid-cols-[1fr_320px] gap-6">
+      <form onSubmit={save} className="bg-white border border-[#d4cbbf] p-8 space-y-5">
+        <div>
+          <h2 className="serif text-2xl text-[#0B1929]">Website Details</h2>
+          <p className="text-sm text-[#4a5568] mt-1">The phone number, email and address customers see on the website, invoices, waybills and reports.</p>
+        </div>
+        <div className="grid sm:grid-cols-2 gap-4">
+          <div>
+            <label className={label}>Phone number *</label>
+            <input required value={form.phone} onChange={(e) => set("phone", e.target.value)} className={input} placeholder="+234 803 123 4567" />
+          </div>
+          <div>
+            <label className={label}>WhatsApp number</label>
+            <input value={form.whatsapp} onChange={(e) => set("whatsapp", e.target.value)} className={input} placeholder="Optional, e.g. +234 803 123 4567" />
+            {form.whatsapp.trim() && !wa && <p className="text-xs text-red-500 mt-1">Enter the full number, e.g. +234 803 123 4567.</p>}
+          </div>
+        </div>
+        <div>
+          <label className={label}>Email address *</label>
+          <input required type="email" value={form.email} onChange={(e) => set("email", e.target.value)} className={input} placeholder="info@hamsygglobal.com" />
+        </div>
+        <div>
+          <label className={label}>Office address *</label>
+          <textarea required rows={3} value={form.address} onChange={(e) => set("address", e.target.value)} className={`${input} resize-none`} placeholder="Street, area, city" />
+        </div>
+        <div>
+          <label className={label}>Opening hours</label>
+          <input value={form.hours} onChange={(e) => set("hours", e.target.value)} className={input} placeholder="Mon – Sat, 8am – 6pm WAT" />
+        </div>
+        {msg && <p className={`text-sm ${msg.ok ? "text-green-700" : "text-red-500"}`}>{msg.ok ? "✓ " : ""}{msg.text}</p>}
+        <button type="submit" disabled={saving || !touched || (!!form.whatsapp.trim() && !wa)} className="btn-gold px-6 py-3 text-sm rounded-sm font-semibold disabled:opacity-50">
+          {saving ? "Saving…" : "Save Details"}
+        </button>
+      </form>
+      <div className="bg-[#0B1929] p-6 text-white h-fit">
+        <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-4">How it looks on the website</div>
+        <div className="space-y-2.5 text-white/70 text-sm">
+          <div>{form.email || "—"}</div>
+          <div>{form.phone || "—"}</div>
+          {wa && <div>WhatsApp: +{wa}</div>}
+          <div className="whitespace-pre-line">{form.address || "—"}</div>
+          {form.hours && <div className="text-[#C9A84C] text-xs mt-4">{form.hours}</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ─── Status Editor ────────────────────────────────────────────────────────────
 
 function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSaved: () => void; onClose: () => void }) {
@@ -1008,6 +1089,7 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
 
 const AREA_LABEL: Record<ActivityEntry["area"], string> = {
   shipment: "Shipment", enquiry: "Enquiry", staff: "Staff", rates: "Rates", account: "Sign-in",
+  settings: "Website details",
 };
 const whenText = (iso: string) =>
   new Date(iso).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -1122,7 +1204,7 @@ function ActivityLog() {
                   <td className="py-3 pr-3 whitespace-nowrap"><div className="text-[#0B1929]">{e.byName}</div><div className="text-xs text-[#4a5568] mono">{e.by}</div></td>
                   <td className="py-3 pr-3 whitespace-nowrap">
                     <div className="text-[10px] uppercase tracking-wider text-[#4a5568]">{AREA_LABEL[e.area]}</div>
-                    <div className={e.area === "shipment" ? "mono text-[#C9A84C]" : "text-[#0B1929]"}>{e.area === "rates" ? "Rate card" : e.target}</div>
+                    <div className={e.area === "shipment" ? "mono text-[#C9A84C]" : "text-[#0B1929]"}>{e.area === "rates" ? "Rate card" : e.area === "settings" ? "Contact details" : e.target}</div>
                   </td>
                   <td className="py-3">
                     <div className="text-[#0B1929] font-medium">{e.action}{e.ownerOnly && <span className="ml-2 text-[10px] text-[#9a7b2e]">🔒</span>}</div>
@@ -1861,7 +1943,7 @@ function buildReportHtml(opts: {
 <div class="wrap">
 <header>
   <div class="brand"><div class="logo">H</div><div><div class="name">Hamsy-G Global Logistics Ltd</div><div class="sub">Global Freight &amp; Forwarding</div></div></div>
-  <div class="contact">Lagos, Nigeria<br>info@hamsygglobal.com</div>
+  <div class="contact">${esc(getSiteContact().address).replace(/\n/g, "<br>")}<br>${esc(getSiteContact().email)}</div>
 </header>
 <h1>Shipment &amp; Revenue Report</h1>
 <div class="meta">Reporting period: <b>${esc(period)}</b> &nbsp;·&nbsp; Prepared by ${esc(preparedBy)} on ${esc(new Date().toLocaleString("en-GB", { dateStyle: "long", timeStyle: "short" }))}${opts.filters.length ? `<br>Filtered by: <b>${esc(opts.filters.join(" · "))}</b>` : ""}</div>
@@ -2599,7 +2681,7 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
 
 // ─── Admin Panel ──────────────────────────────────────────────────────────────
 
-type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "reports" | "staff" | "activity";
+type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "reports" | "staff" | "activity" | "contact";
 
 export default function AdminPanel({ onExit }: { onExit: () => void }) {
   const [authed, setAuthed] = useState(() => isLoggedIn());
@@ -2638,6 +2720,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
     { id: "enquiries", label: newEnquiries > 0 ? `Enquiries (${newEnquiries})` : "Enquiries", icon: "✉️" },
     { id: "rates", label: "Shipping Rates", icon: "💲" },
     { id: "reports", label: "Reports", icon: "📈" },
+    { id: "contact", label: "Website Details", icon: "☎️" },
     ...(me.role === "owner" ? [{ id: "staff" as Tab, label: "Staff Accounts", icon: "👥" }, { id: "activity" as Tab, label: "Activity Log", icon: "🕘" }] : []),
   ];
 
@@ -2777,6 +2860,8 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
         {tab === "activity" && me.role === "owner" && <ActivityLog />}
 
         {tab === "reports" && <ReportsView shipments={shipments} preparedBy={me.name} showProfit={me.role === "owner"} />}
+
+        {tab === "contact" && <SiteContactEditor />}
 
         {tab === "rates" && (
           <div className="bg-white border border-[#d4cbbf] p-8">

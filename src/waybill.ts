@@ -1,3 +1,4 @@
+import { getSiteContact } from "./siteContact";
 // Printable waybill (A4) and shipping labels (100 × 150 mm, one per piece).
 import qrcode from "qrcode-generator";
 import { getPackages, packageTotals, type Shipment } from "./adminStore";
@@ -65,7 +66,11 @@ function barcodeSvg(text: string, height = 60): string {
 
 const COMPANY = {
   name: "Hamsy-G Global Logistics Ltd",
-  lines: ["Lagos, Nigeria", "info@hamsygglobal.com · +234 800 HAMSY-G"],
+  /** Read when a document is built, so it always uses the details saved under Website Details. */
+  get lines() {
+    const c = getSiteContact();
+    return [...c.address.split("\n").map((l) => l.trim()).filter(Boolean), [c.email, c.phone].filter(Boolean).join(" · ")];
+  },
 };
 
 // ─── Waybill ─────────────────────────────────────────────────────────────────

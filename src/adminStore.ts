@@ -344,7 +344,7 @@ export type ActivityEntry = {
   at: string;
   by: string;
   byName: string;
-  area: "shipment" | "enquiry" | "staff" | "rates" | "account";
+  area: "shipment" | "enquiry" | "staff" | "rates" | "account" | "settings";
   target: string;
   action: string;
   details: string[];
@@ -541,4 +541,9 @@ export async function loadClientOverview(): Promise<ClientOverview> {
 
 export async function saveClientProfile(p: Omit<ClientProfile, "updatedAt">): Promise<ClientProfile> {
   return (await request<{ profile: ClientProfile }>("/client/profile", { method: "PUT", body: JSON.stringify(p) }, false, true)).profile;
+}
+// ─── Website contact details ─────────────────────────────────────────────────
+
+export async function saveSiteContact(contact: import("./siteContact").SiteContact): Promise<import("./siteContact").SiteContact> {
+  return (await request<{ contact: import("./siteContact").SiteContact }>("/admin/site-contact", { method: "PUT", body: JSON.stringify(contact) }, true)).contact;
 }

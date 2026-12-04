@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef } from "react";
+import { useSiteContact, telHref } from "./siteContact";
+import { waNumber } from "./whatsapp";
 import AdminPanel from "./AdminPanel";
 import ClientPortal from "./ClientPortal";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
@@ -585,6 +587,7 @@ function AboutSection() {
 }
 
 function ContactSection({ onModal }: { onModal: (m: Modal) => void }) {
+  const contact = useSiteContact();
   const [sent, setSent] = useState(false);
   const [form, setForm] = useState({ name: "", email: "", phone: "", service: "International Air Freight", message: "" });
   const { send, sending, error, honeypot } = useEnquirySubmit("contact");
@@ -605,17 +608,22 @@ function ContactSection({ onModal }: { onModal: (m: Modal) => void }) {
           </p>
 
           <div className="space-y-6 mb-10">
-            {[
-              { label: "Email", value: "info@hamsygglobal.com", icon: "✉" },
-              { label: "Phone", value: "+234 800 HAMSY-G", icon: "📞" },
-              { label: "Office", value: "Lagos, Nigeria", icon: "📍" },
-              { label: "Hours", value: "Mon – Sat, 8am – 6pm WAT", icon: "🕐" },
-            ].map((c) => (
+            {([
+              { label: "Email", value: contact.email, icon: "✉", href: `mailto:${contact.email}` },
+              { label: "Phone", value: contact.phone, icon: "📞", href: telHref(contact.phone) },
+              ...(waNumber(contact.whatsapp) ? [{ label: "WhatsApp", value: contact.whatsapp, icon: "💬", href: `https://wa.me/${waNumber(contact.whatsapp)}` }] : []),
+              { label: "Office", value: contact.address, icon: "📍", href: "" },
+              ...(contact.hours ? [{ label: "Hours", value: contact.hours, icon: "🕐", href: "" }] : []),
+            ] as { label: string; value: string; icon: string; href: string }[]).map((c) => (
               <div key={c.label} className="flex items-center gap-4">
-                <div className="w-10 h-10 bg-[#0B1929] flex items-center justify-center text-lg">{c.icon}</div>
+                <div className="w-10 h-10 shrink-0 bg-[#0B1929] flex items-center justify-center text-lg">{c.icon}</div>
                 <div>
                   <div className="text-xs text-[#4a5568] tracking-wide uppercase mb-0.5">{c.label}</div>
-                  <div className="text-[#0B1929] font-medium text-sm">{c.value}</div>
+                  {c.href ? (
+                    <a href={c.href} {...(c.href.startsWith("https:") && { target: "_blank", rel: "noopener noreferrer" })} className="text-[#0B1929] font-medium text-sm hover:text-[#C9A84C] break-all">{c.value}</a>
+                  ) : (
+                    <div className="text-[#0B1929] font-medium text-sm whitespace-pre-line">{c.value}</div>
+                  )}
                 </div>
               </div>
             ))}
@@ -719,6 +727,7 @@ function ContactSection({ onModal }: { onModal: (m: Modal) => void }) {
 }
 
 function Footer({ onNav, onAdmin }: { onNav: (p: NavPage) => void; onAdmin?: () => void }) {
+  const contact = useSiteContact();
   return (
     <footer className="bg-[#0B1929] pt-16 pb-8">
       <div className="max-w-7xl mx-auto px-6">
@@ -750,10 +759,11 @@ function Footer({ onNav, onAdmin }: { onNav: (p: NavPage) => void; onAdmin?: () 
           <div>
             <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-5">Contact</div>
             <div className="space-y-2.5 text-white/50 text-sm">
-              <div>info@hamsygglobal.com</div>
-              <div>+234 800 HAMSY-G</div>
-              <div>Lagos, Nigeria</div>
-              <div className="text-[#C9A84C] text-xs mt-4">Mon – Sat: 8am – 6pm WAT</div>
+              <div><a href={`mailto:${contact.email}`} className="hover:text-white break-all">{contact.email}</a></div>
+              <div>{telHref(contact.phone) ? <a href={telHref(contact.phone)} className="hover:text-white">{contact.phone}</a> : contact.phone}</div>
+              {waNumber(contact.whatsapp) && <div><a href={`https://wa.me/${waNumber(contact.whatsapp)}`} target="_blank" rel="noopener noreferrer" className="hover:text-white">WhatsApp: {contact.whatsapp}</a></div>}
+              <div className="whitespace-pre-line">{contact.address}</div>
+              {contact.hours && <div className="text-[#C9A84C] text-xs mt-4">{contact.hours}</div>}
             </div>
           </div>
         </div>
@@ -1134,6 +1144,7 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
   /** Opened from the client portal: skip the look-up step. */
   preset?: { shipment: Shipment; email: string; showInvoice?: boolean };
 }) {
+  const contact = useSiteContact();
   const [refInput, setRefInput] = useState(preset?.shipment.ref ?? "");
   const [emailInput, setEmailInput] = useState(preset?.email ?? "");
   const [shipment, setShipment] = useState<Shipment | null>(preset?.shipment ?? null);
@@ -1226,8 +1237,8 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
         <div className="flex items-start justify-between mb-6 pb-5 border-b border-[#d4cbbf]">
           <div>
             <div className="serif text-lg text-[#0B1929] font-bold mb-0.5">Hamsy-G Global Logistics LTD</div>
-            <div className="text-[#4a5568] text-xs">Lagos, Nigeria</div>
-            <div className="text-[#4a5568] text-xs">info@hamsygglobal.com</div>
+            <div className="text-[#4a5568] text-xs whitespace-pre-line">{contact.address}</div>
+            <div className="text-[#4a5568] text-xs">{contact.email} · {contact.phone}</div>
           </div>
           <div className="text-right">
             <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium">Tax Invoice</div>

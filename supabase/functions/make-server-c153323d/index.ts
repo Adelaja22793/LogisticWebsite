@@ -405,7 +405,7 @@ const who = (c: any) => c.get("session").username;
 // ─── Activity log ─────────────────────────────────────────────────────────────
 // One kv row per event under "log:<area>:<target>:<time>", so a shipment's history is a prefix query.
 
-type LogArea = "shipment" | "enquiry" | "staff" | "rates" | "account";
+type LogArea = "shipment" | "enquiry" | "staff" | "rates" | "account" | "settings";
 type ActivityEntry = {
   at: string; by: string; byName: string; area: LogArea; target: string;
   action: string; details: string[]; ownerOnly?: boolean;
@@ -434,6 +434,20 @@ const changeLine = (label: string, a: string, b: string) => `${label}: ${a || "�
 // ─── Public routes ────────────────────────────────────────────────────────────
 
 app.get(`${P}/health`, (c) => c.json({ status: "ok" }));
+
+// Company contact details shown on the website, invoices and waybills. Any staff member can change them.
+const CONTACT_KEY = "settings:contact";
+type SiteContact = { phone: string; whatsapp: string; email: string; address: string; hours: string };
+const CONTACT_LABELS: Record<keyof SiteContact, string> = { phone: "Phone", whatsapp: "WhatsApp", email: "Email", address: "Address", hours: "Opening hours" };
+
+app.get(`${P}/site-contact`, async (c) => {
+  try {
+    return c.json({ contact: (await kv.get(CONTACT_KEY)) ?? null });
+  } catch (e) {
+    console.log("GET /site-contact failed:", e);
+    return c.json({ error: "Could not load contact details" }, 500);
+  }
+});
 
 app.get(`${P}/rates`, async (c) => {
   try {
@@ -1526,6 +1540,32 @@ ${rows.map(([k, v]) => `<tr><td style="padding:10px 20px;border-bottom:1px solid
     return { ok: false, error: String(err).slice(0, 200) };
   }
 }
+
+app.put(`${P}/admin/site-contact`, async (c) => {
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    const next: SiteContact = {
+      phone: str(b.phone, 60),
+      whatsapp: str(b.whatsapp, 60),
+      email: str(b.email, 200),
+      address: str(b.address, 300),
+      hours: str(b.hours, 120),
+    };
+    if (!next.email || !EMAIL_RE.test(next.email)) return c.json({ error: "Please enter a valid email address" }, 400);
+    if (!next.phone) return c.json({ error: "Please enter a phone number" }, 400);
+    if (!next.address) return c.json({ error: "Please enter the office address" }, 400);
+    const prev: Partial<SiteContact> = (await kv.get(CONTACT_KEY)) ?? {};
+    await kv.set(CONTACT_KEY, next);
+    const details = (Object.keys(CONTACT_LABELS) as (keyof SiteContact)[])
+      .filter((k) => (prev[k] ?? "") !== next[k])
+      .map((k) => changeLine(CONTACT_LABELS[k], prev[k] ?? "", next[k]));
+    if (details.length) await logBy(c, "settings", "contact", "Updated website contact details", details);
+    return c.json({ contact: next });
+  } catch (e) {
+    console.log("PUT /admin/site-contact failed:", e);
+    return c.json({ error: "Could not save contact details" }, 500);
+  }
+});
 
 app.post(`${P}/admin/shipments`, async (c) => {
   try {

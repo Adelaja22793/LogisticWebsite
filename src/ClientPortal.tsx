@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { PodViewer, podDate } from "./ProofOfDelivery";
+import { useSiteContact, telHref } from "./siteContact";
+import { waNumber } from "./whatsapp";
 import {
   Shipment,
   ClientOverview,
@@ -246,6 +248,7 @@ export default function ClientPortal({
   onAskAssistant?: () => void;
   onAuthChange?: (signedIn: boolean) => void;
 }) {
+  const contact = useSiteContact();
   const [signedIn, setSignedIn] = useState(() => !!getClientSession());
   const [data, setData] = useState<ClientOverview | null>(null);
   const [err, setErr] = useState("");
@@ -468,9 +471,11 @@ export default function ClientPortal({
           )}
           <div className="bg-white border border-[#d4cbbf] p-6 text-sm space-y-2">
             <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-2">Contact our office</div>
-            <div><span className="text-[#4a5568]">Email: </span><a href="mailto:info@hamsygglobal.com" className="text-[#0B1929] underline">info@hamsygglobal.com</a></div>
-            <div><span className="text-[#4a5568]">Office: </span>Lagos, Nigeria</div>
-            <div><span className="text-[#4a5568]">Hours: </span>Mon – Sat, 8am – 6pm WAT</div>
+            <div><span className="text-[#4a5568]">Email: </span><a href={`mailto:${contact.email}`} className="text-[#0B1929] underline">{contact.email}</a></div>
+            <div><span className="text-[#4a5568]">Phone: </span>{telHref(contact.phone) ? <a href={telHref(contact.phone)} className="text-[#0B1929] underline">{contact.phone}</a> : contact.phone}</div>
+            {waNumber(contact.whatsapp) && <div><span className="text-[#4a5568]">WhatsApp: </span><a href={`https://wa.me/${waNumber(contact.whatsapp)}`} target="_blank" rel="noopener noreferrer" className="text-[#0B1929] underline">{contact.whatsapp}</a></div>}
+            <div className="whitespace-pre-line"><span className="text-[#4a5568]">Office: </span>{contact.address}</div>
+            {contact.hours && <div><span className="text-[#4a5568]">Hours: </span>{contact.hours}</div>}
             <p className="text-xs text-[#4a5568] pt-2">Please quote your shipment reference (e.g. HGG-2026-AB12CD) when you contact us.</p>
           </div>
         </div>
