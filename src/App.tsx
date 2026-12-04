@@ -856,8 +856,14 @@ function matchRate(rates: ShippingRate[], countryCode: string): ShippingRate | u
 type PackageRow = { id: number; label: string; weight: string; quantity: string; l: string; w: string; h: string };
 const newPackage = (id: number): PackageRow => ({ id, label: "", weight: "", quantity: "1", l: "", w: "", h: "" });
 
-// Price calculator only: customers see an estimate here; nothing is sent from this form.
-function EnquiryModal({ onClose }: { onClose: () => void; prefill?: { name: string; email: string; phone: string } }) {
+// Price calculator. Customers who want to go ahead press "Register to Book", add their details,
+// and the booking request lands in admin → Enquiries (ready to turn into a shipment).
+function EnquiryModal({ onClose, prefill }: { onClose: () => void; prefill?: { name: string; email: string; phone: string } }) {
+  const [booking, setBooking] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [who, setWho] = useState({ name: prefill?.name ?? "", email: prefill?.email ?? "", phone: prefill?.phone ?? "", notes: "" });
+  const { send, sending, error, honeypot } = useEnquirySubmit("enquiry");
+  const detailsRef = useRef<HTMLDivElement>(null);
   const [rates, setRates] = useState<ShippingRate[]>([]);
   const [form, setForm] = useState({
     originCountry: DEFAULT_ORIGIN_COUNTRY, originCity: "Ikeja",
@@ -902,6 +908,54 @@ function EnquiryModal({ onClose }: { onClose: () => void; prefill?: { name: stri
   const total = subtotal + vat;
   const hasEstimate = rate && chargeableKg > 0;
 
+  const startBooking = () => {
+    setBooking(true);
+    setTimeout(() => detailsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!booking) return;
+    const shipDate = form.shipDateRaw
+      ? new Date(form.shipDateRaw + "T00:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
+      : "";
+    const ok = await send({
+      name: who.name,
+      email: who.email,
+      phone: who.phone,
+      service: form.service,
+      origin: `${form.originCity}, ${countryName(form.originCountry)}`,
+      destination: `${form.destinationCity}, ${countryName(form.destinationCountry)}`,
+      shipDate,
+      packages: pkgCalc
+        .map((p, i) =>
+          `${i + 1}. ${p.label || "Package"} — ${p.qty} × ${p.weightNum} kg` +
+          (p.l && p.w && p.h ? `, ${p.l} × ${p.w} × ${p.h} cm` : ", no dimensions given")
+        )
+        .join("\n"),
+      totals: `${packages.length} package type${packages.length > 1 ? "s" : ""}, ${totalPieces} piece${totalPieces > 1 ? "s" : ""} · actual ${actualKg.toFixed(2)} kg · volumetric ${volKg.toFixed(2)} kg`,
+      chargeableWeight: chargeableKg ? `${chargeableKg.toFixed(2)} kg` : "",
+      estimate: hasEstimate ? `${naira(total)} (${rate!.route}, ₦${perKg.toLocaleString("en-NG")}/kg${vatPercent > 0 ? ` incl. ${vatPercent}% VAT` : ""})` : "",
+      cargo: form.cargo,
+      notes: ["BOOKING REQUEST: the customer wants to book this shipment.", who.notes.trim()].filter(Boolean).join("\n"),
+      receiveBy: form.receiveBy === "door" ? "Doorstep delivery" : form.receiveBy === "pickup" ? "Office pick-up" : "",
+      addOns: [form.packaging && "Cargo packaging", form.warehousing && "Cargo warehousing"].filter(Boolean).join(", "),
+      // Structured copy for the staff Enquiries tab
+      packageList: pkgCalc.map((p) => ({ label: p.label.trim(), weight: p.weightNum, quantity: p.qty, dimensions: { l: p.l, w: p.w, h: p.h } })),
+    });
+    if (ok) setSent(true);
+  };
+
+  if (sent) return (
+    <ModalWrapper onClose={onClose} title="Booking Request Sent">
+      <div className="text-center py-8">
+        <div className="w-16 h-16 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] text-3xl mx-auto mb-5">✓</div>
+        <h3 className="serif text-xl text-[#0B1929] mb-2">Thank you, {who.name}!</h3>
+        <p className="text-[#4a5568] text-sm">We've received your booking. Our team will contact you on {who.phone || who.email} to confirm the price and tell you where to drop off your cargo.</p>
+      </div>
+    </ModalWrapper>
+  );
+
   const input = "w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm";
   const label = "text-xs text-[#4a5568] uppercase tracking-wide block mb-1";
   const section = "text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3";
@@ -918,7 +972,8 @@ function EnquiryModal({ onClose }: { onClose: () => void; prefill?: { name: stri
 
   return (
     <ModalWrapper onClose={onClose} title="Price Estimate" wide>
-      <form onSubmit={(e) => e.preventDefault()} className="space-y-6 relative">
+      <form onSubmit={handleSubmit} className="space-y-6 relative">
+        {honeypot}
         {/* Route */}
         <div>
           <div className={section}>Shipment Route</div>
@@ -1079,13 +1134,44 @@ function EnquiryModal({ onClose }: { onClose: () => void; prefill?: { name: stri
           ) : (
             <p className="text-white/40 text-xs border-t border-white/10 pt-4">
               {!rate
-                ? "We don't have a listed rate for this route yet — contact us for a custom quote."
+                ? "We don't have a listed rate for this route yet — register to book and we'll send you a custom quote."
                 : "Enter package weights to see an estimate."}
             </p>
           )}
-          <p className="text-white/30 text-[11px] mt-3">Indicative only. Excludes duties, taxes, destination charges and packaging. Contact us to confirm your quote.</p>
+          <p className="text-white/30 text-[11px] mt-3">Indicative only. Excludes duties, taxes, destination charges and packaging. Your confirmed price comes when you book.</p>
         </div>
 
+        {!booking ? (
+          <div className="text-center">
+            <button type="button" onClick={startBooking} className="w-full btn-gold py-3 text-sm rounded-sm font-semibold">Register to Book</button>
+            <p className="text-xs text-[#4a5568] mt-2">Happy with the estimate? Add your details and we'll book your shipment.</p>
+          </div>
+        ) : (
+          <div ref={detailsRef} className="border border-[#C9A84C] p-5 scroll-mt-4">
+            <div className={section}>Your Details</div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-3">
+              <div>
+                <label className={label}>Full Name *</label>
+                <input required autoComplete="name" value={who.name} onChange={(e) => setWho({ ...who, name: e.target.value })} className={input} placeholder="Full name" />
+              </div>
+              <div>
+                <label className={label}>Phone / WhatsApp *</label>
+                <input required type="tel" autoComplete="tel" value={who.phone} onChange={(e) => setWho({ ...who, phone: e.target.value })} className={input} placeholder="+234 ..." />
+              </div>
+              <div>
+                <label className={label}>Email *</label>
+                <input required type="email" autoComplete="email" value={who.email} onChange={(e) => setWho({ ...who, email: e.target.value })} className={input} placeholder="email@example.com" />
+              </div>
+            </div>
+            <div className="mb-4">
+              <label className={label}>Anything else we should know?</label>
+              <textarea rows={2} value={who.notes} onChange={(e) => setWho({ ...who, notes: e.target.value })} className={`${input} resize-none`} placeholder="Special handling, when you can drop off the cargo, etc." />
+            </div>
+            {error && <p className="text-red-500 text-sm mb-3">{error}</p>}
+            <button type="submit" disabled={sending} className="w-full btn-gold py-3 text-sm rounded-sm font-semibold disabled:opacity-60">{sending ? "Sending…" : "Send Booking Request"}</button>
+            <p className="text-[11px] text-[#4a5568] mt-2 text-center">We'll call or WhatsApp you to confirm the price and drop-off. Nothing is charged now.</p>
+          </div>
+        )}
       </form>
     </ModalWrapper>
   );
