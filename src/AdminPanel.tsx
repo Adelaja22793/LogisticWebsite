@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { buildWaybillHtml, buildLabelsHtml, type Receiver } from "./waybill";
 import {
   loadShipments,
   createShipment,
@@ -200,6 +201,7 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
   const [done, setDone] = useState<Shipment | null>(null);
   const [notifyClient, setNotifyClient] = useState(true);
   const [notified, setNotified] = useState<NotifyResult>(null);
+  const [printDoc, setPrintDoc] = useState<"waybill" | "labels" | null>(null);
   const [pkgs, setPkgs] = useState<PkgRow[]>([newPkgRow(1)]);
   const updatePkg = (id: number, patch: Partial<PkgRow>) => setPkgs((l) => l.map((p) => (p.id === id ? { ...p, ...patch } : p)));
   const addPkg = () => setPkgs((l) => (l.length >= 50 ? l : [...l, newPkgRow(Math.max(...l.map((p) => p.id)) + 1)]));
@@ -257,6 +259,11 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
         <div className="flex justify-between"><span className="text-[#4a5568]">Total Est.</span><span className="text-[#C9A84C] font-bold">{fmt(done.estimatedPrice)}</span></div>
       </div>
       <NotifyNote notified={notified} email={done.clientEmail} />
+      <div className="flex justify-center gap-3 mb-4">
+        <button onClick={() => setPrintDoc("waybill")} className="border border-[#C9A84C] text-[#0B1929] px-5 py-2.5 text-sm rounded-sm hover:bg-[#F5F0E8]">🖨 Print Waybill</button>
+        <button onClick={() => setPrintDoc("labels")} className="border border-[#C9A84C] text-[#0B1929] px-5 py-2.5 text-sm rounded-sm hover:bg-[#F5F0E8]">🏷 Print Labels</button>
+      </div>
+      {printDoc && <PrintDocsDialog shipment={done} initial={printDoc} onClose={() => setPrintDoc(null)} />}
       <button onClick={() => { setDone(null); setForm({ ...blank, rateId: rates[0]?.id ?? "" }); setPkgs([newPkgRow(1)]); }} className="btn-gold px-6 py-2.5 text-sm rounded-sm">
         Register Another
       </button>
@@ -668,12 +675,73 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
   );
 }
 
+// ─── Waybill & labels ────────────────────────────────────────────────────────
+
+const RECEIVER_KEY = (ref: string) => `hgg_receiver_${ref}`;
+
+function PrintDocsDialog({ shipment, onClose, initial = "waybill" }: { shipment: Shipment; onClose: () => void; initial?: "waybill" | "labels" }) {
+  const [receiver, setReceiver] = useState<Receiver>(() => {
+    try {
+      const saved = localStorage.getItem(RECEIVER_KEY(shipment.ref));
+      if (saved) return JSON.parse(saved) as Receiver;
+    } catch { /* ignore */ }
+    return { name: "", phone: "", address: "" };
+  });
+  const [doc, setDoc] = useState<"waybill" | "labels">(initial);
+  const frame = useRef<HTMLIFrameElement>(null);
+  const preparedBy = currentUser()?.name || "Staff";
+
+  useEffect(() => {
+    try { localStorage.setItem(RECEIVER_KEY(shipment.ref), JSON.stringify(receiver)); } catch { /* ignore */ }
+  }, [receiver, shipment.ref]);
+
+  const html = doc === "waybill" ? buildWaybillHtml(shipment, receiver, preparedBy) : buildLabelsHtml(shipment, receiver);
+  const pieces = getPackages(shipment).reduce((n, p) => n + Math.max(1, p.quantity || 1), 0);
+  const field = (key: keyof Receiver, label: string, placeholder: string) => (
+    <label className="text-xs text-[#4a5568] block">{label}
+      <input value={receiver[key]} onChange={(e) => setReceiver({ ...receiver, [key]: e.target.value })} placeholder={placeholder}
+        className="block w-full mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]" />
+    </label>
+  );
+
+  return (
+    <div className="fixed inset-0 z-[250] bg-black/60 flex flex-col" role="dialog" aria-label="Print waybill and labels">
+      <div className="bg-[#0B1929] px-4 py-3 flex flex-wrap items-center gap-3">
+        <div className="text-white text-sm font-semibold mr-auto">Print documents · <span className="mono text-[#C9A84C]">{shipment.ref}</span></div>
+        <div className="flex border border-white/30">
+          {(["waybill", "labels"] as const).map((d) => (
+            <button key={d} onClick={() => setDoc(d)} className={`px-4 py-2 text-sm ${doc === d ? "bg-[#C9A84C] text-[#0B1929] font-semibold" : "text-white hover:bg-white/10"}`}>
+              {d === "waybill" ? "Waybill" : `Labels (${pieces})`}
+            </button>
+          ))}
+        </div>
+        <button onClick={() => frame.current?.contentWindow?.print()} className="btn-gold px-4 py-2 text-sm rounded-sm">🖨 Print / Save as PDF</button>
+        <button onClick={onClose} className="border border-white/30 text-white px-4 py-2 text-sm rounded-sm hover:bg-white/10">Close</button>
+      </div>
+      <div className="flex-1 overflow-hidden flex flex-col md:flex-row gap-4 p-4">
+        <div className="bg-white p-4 md:w-72 space-y-3 flex-shrink-0 overflow-y-auto">
+          <div className="text-xs text-[#C9A84C] tracking-widest uppercase font-medium">Receiver (optional)</div>
+          <p className="text-xs text-[#4a5568]">Who collects the goods at the destination. Leave blank to fill in by hand.</p>
+          {field("name", "Name", "e.g. John Smith")}
+          {field("phone", "Phone", "e.g. +44 7700 900123")}
+          {field("address", "Address", "Street, city, postcode")}
+          <p className="text-xs text-[#4a5568] pt-2 border-t border-[#d4cbbf]">
+            Labels are 100 × 150 mm (4 × 6 in), one per piece. In the print window choose your label printer, or A4 to print on paper.
+          </p>
+        </div>
+        <iframe ref={frame} title={doc === "waybill" ? "Waybill preview" : "Labels preview"} srcDoc={html} className="flex-1 bg-white shadow-xl min-h-[60vh]" />
+      </div>
+    </div>
+  );
+}
+
 // ─── Shipment Table ───────────────────────────────────────────────────────────
 
 function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefresh: () => void }) {
   const [editing, setEditing] = useState<Shipment | null>(null);
   const [search, setSearch] = useState("");
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
+  const [printing, setPrinting] = useState<Shipment | null>(null);
 
   const filtered = shipments.filter((s) =>
     s.ref.toLowerCase().includes(search.toLowerCase()) ||
@@ -757,6 +825,7 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
                   <td className="py-3">
                     <div className="flex gap-2">
                       <button onClick={() => setEditing(s)} className="text-xs px-3 py-1.5 bg-[#0B1929] text-white hover:bg-[#122138] transition-colors">Update</button>
+                      <button onClick={() => setPrinting(s)} className="text-xs px-3 py-1.5 border border-[#C9A84C] text-[#0B1929] hover:bg-[#F5F0E8] transition-colors" title="Waybill and shipping labels">Print</button>
                       <button onClick={() => setConfirmDel(s.ref)} className="text-xs px-3 py-1.5 border border-red-200 text-red-500 hover:bg-red-50 transition-colors">Delete</button>
                     </div>
                   </td>
@@ -767,6 +836,7 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
         </div>
       )}
       {editing && <StatusEditor shipment={editing} onSaved={onRefresh} onClose={() => setEditing(null)} />}
+      {printing && <PrintDocsDialog shipment={printing} onClose={() => setPrinting(null)} />}
       {confirmDel && (
         <div className="fixed inset-0 z-[300] bg-[#0B1929]/80 flex items-center justify-center p-4">
           <div className="bg-white p-6 max-w-sm w-full">
