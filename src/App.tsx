@@ -856,21 +856,19 @@ function matchRate(rates: ShippingRate[], countryCode: string): ShippingRate | u
 type PackageRow = { id: number; label: string; weight: string; quantity: string; l: string; w: string; h: string };
 const newPackage = (id: number): PackageRow => ({ id, label: "", weight: "", quantity: "1", l: "", w: "", h: "" });
 
-function EnquiryModal({ onClose, prefill }: { onClose: () => void; prefill?: { name: string; email: string; phone: string } }) {
-  const [sent, setSent] = useState(false);
+// Price calculator only: customers see an estimate here; nothing is sent from this form.
+function EnquiryModal({ onClose }: { onClose: () => void; prefill?: { name: string; email: string; phone: string } }) {
   const [rates, setRates] = useState<ShippingRate[]>([]);
   const [form, setForm] = useState({
-    name: prefill?.name ?? "", email: prefill?.email ?? "", phone: prefill?.phone ?? "",
     originCountry: DEFAULT_ORIGIN_COUNTRY, originCity: "Ikeja",
     destinationCountry: "GB", destinationCity: "",
     service: "Air Freight" as "Air Freight" | "Sea Freight",
     shipDateRaw: "",
-    cargo: "", notes: "",
+    cargo: "",
     receiveBy: "" as "" | "door" | "pickup",
     packaging: false, warehousing: false,
   });
   const [packages, setPackages] = useState<PackageRow[]>([newPackage(1)]);
-  const { send, sending, error, honeypot } = useEnquirySubmit("enquiry");
 
   const updatePkg = (id: number, patch: Partial<PackageRow>) =>
     setPackages((list) => list.map((p) => (p.id === id ? { ...p, ...patch } : p)));
@@ -904,49 +902,6 @@ function EnquiryModal({ onClose, prefill }: { onClose: () => void; prefill?: { n
   const total = subtotal + vat;
   const hasEstimate = rate && chargeableKg > 0;
 
-  const shipDate = form.shipDateRaw
-    ? new Date(form.shipDateRaw + "T00:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
-    : "";
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const ok = await send({
-      name: form.name,
-      email: form.email,
-      phone: form.phone,
-      service: form.service,
-      origin: `${form.originCity}, ${countryName(form.originCountry)}`,
-      destination: `${form.destinationCity}, ${countryName(form.destinationCountry)}`,
-      shipDate,
-      packages: pkgCalc
-        .map((p, i) =>
-          `${i + 1}. ${p.label || "Package"} — ${p.qty} × ${p.weightNum} kg` +
-          (p.l && p.w && p.h ? `, ${p.l} × ${p.w} × ${p.h} cm` : ", no dimensions given")
-        )
-        .join("\n"),
-      totals: `${packages.length} package type${packages.length > 1 ? "s" : ""}, ${totalPieces} piece${totalPieces > 1 ? "s" : ""} · actual ${actualKg.toFixed(2)} kg · volumetric ${volKg.toFixed(2)} kg`,
-      chargeableWeight: chargeableKg ? `${chargeableKg.toFixed(2)} kg` : "",
-      estimate: hasEstimate ? `${naira(total)} (${rate!.route}, ₦${perKg.toLocaleString("en-NG")}/kg${vatPercent > 0 ? ` incl. ${vatPercent}% VAT` : ""})` : "",
-      cargo: form.cargo,
-      notes: form.notes,
-      receiveBy: form.receiveBy === "door" ? "Doorstep delivery" : form.receiveBy === "pickup" ? "Office pick-up" : "",
-      addOns: [form.packaging && "Cargo packaging", form.warehousing && "Cargo warehousing"].filter(Boolean).join(", "),
-      // Structured copy for the staff Enquiries tab
-      packageList: pkgCalc.map((p) => ({ label: p.label.trim(), weight: p.weightNum, quantity: p.qty, dimensions: { l: p.l, w: p.w, h: p.h } })),
-    });
-    if (ok) setSent(true);
-  };
-
-  if (sent) return (
-    <ModalWrapper onClose={onClose} title="Enquiry Submitted">
-      <div className="text-center py-8">
-        <div className="w-16 h-16 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] text-3xl mx-auto mb-5">✓</div>
-        <h3 className="serif text-xl text-[#0B1929] mb-2">Thank you, {form.name}!</h3>
-        <p className="text-[#4a5568] text-sm">We'll review your enquiry and send a confirmed quote to {form.email} within 24 hours.</p>
-      </div>
-    </ModalWrapper>
-  );
-
   const input = "w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm";
   const label = "text-xs text-[#4a5568] uppercase tracking-wide block mb-1";
   const section = "text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3";
@@ -962,29 +917,8 @@ function EnquiryModal({ onClose, prefill }: { onClose: () => void; prefill?: { n
     );
 
   return (
-    <ModalWrapper onClose={onClose} title="Shipping Enquiry" wide>
-      <form onSubmit={handleSubmit} className="space-y-6 relative">
-        {honeypot}
-
-        {/* Your details */}
-        <div>
-          <div className={section}>Your Details</div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div>
-              <label className={label}>Full Name *</label>
-              <input required value={form.name} onChange={(e) => set({ name: e.target.value })} className={input} placeholder="Full name" />
-            </div>
-            <div>
-              <label className={label}>Email *</label>
-              <input required type="email" value={form.email} onChange={(e) => set({ email: e.target.value })} className={input} placeholder="email@example.com" />
-            </div>
-            <div>
-              <label className={label}>Phone *</label>
-              <input required value={form.phone} onChange={(e) => set({ phone: e.target.value })} className={input} placeholder="+234 ..." />
-            </div>
-          </div>
-        </div>
-
+    <ModalWrapper onClose={onClose} title="Price Estimate" wide>
+      <form onSubmit={(e) => e.preventDefault()} className="space-y-6 relative">
         {/* Route */}
         <div>
           <div className={section}>Shipment Route</div>
@@ -1113,10 +1047,6 @@ function EnquiryModal({ onClose, prefill }: { onClose: () => void; prefill?: { n
               </label>
             </div>
           </div>
-          <div>
-            <label className={label}>Additional Notes</label>
-            <textarea rows={2} value={form.notes} onChange={(e) => set({ notes: e.target.value })} className={`${input} resize-none`} placeholder="Special handling, preferred collection times, etc." />
-          </div>
         </div>
 
         {/* Live estimate */}
@@ -1149,15 +1079,13 @@ function EnquiryModal({ onClose, prefill }: { onClose: () => void; prefill?: { n
           ) : (
             <p className="text-white/40 text-xs border-t border-white/10 pt-4">
               {!rate
-                ? "We don't have a listed rate for this route yet — submit your enquiry and we'll send you a custom quote."
+                ? "We don't have a listed rate for this route yet — contact us for a custom quote."
                 : "Enter package weights to see an estimate."}
             </p>
           )}
-          <p className="text-white/30 text-[11px] mt-3">Indicative only. Excludes duties, taxes, destination charges and packaging. Your confirmed quote will follow by email.</p>
+          <p className="text-white/30 text-[11px] mt-3">Indicative only. Excludes duties, taxes, destination charges and packaging. Contact us to confirm your quote.</p>
         </div>
 
-        {error && <p className="text-red-500 text-sm">{error}</p>}
-        <button type="submit" disabled={sending} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">{sending ? "Sending…" : "Submit Enquiry"}</button>
       </form>
     </ModalWrapper>
   );
@@ -1744,7 +1672,7 @@ function ChatWidget({ onEnquiry }: { onEnquiry: () => void }) {
               <div className="text-white text-sm font-semibold">Hamsy-G Assistant</div>
               <div className="text-white/50 text-[11px]">AI assistant · answers may need confirming</div>
             </div>
-            <button onClick={onEnquiry} className="text-[11px] px-2.5 py-1.5 bg-[#C9A84C] text-[#0B1929] font-semibold flex-shrink-0">Make an Enquiry</button>
+            <button onClick={onEnquiry} className="text-[11px] px-2.5 py-1.5 bg-[#C9A84C] text-[#0B1929] font-semibold flex-shrink-0">Estimate a Price</button>
           </div>
 
           {/* Messages */}

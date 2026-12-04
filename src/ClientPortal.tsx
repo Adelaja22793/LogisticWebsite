@@ -402,7 +402,7 @@ export default function ClientPortal({
           <p className="text-[#4a5568] text-sm mt-1">{data.signedInWith === "phone" ? phoneShown : email}</p>
         </div>
         <div className="flex gap-2">
-          <button onClick={() => onEnquiry(prefill)} className="btn-gold px-4 py-2.5 text-sm rounded-sm">+ New Enquiry</button>
+          <button onClick={() => onEnquiry(prefill)} className="btn-gold px-4 py-2.5 text-sm rounded-sm">Estimate a Price</button>
           <button onClick={signOut} className="border border-[#d4cbbf] px-4 py-2.5 text-sm text-[#4a5568] hover:bg-white">Sign Out</button>
         </div>
       </div>
@@ -522,7 +522,7 @@ export default function ClientPortal({
       {/* Enquiries */}
       {tab === "enquiries" && (
         <div className="space-y-3">
-          <div className="flex justify-end"><button onClick={() => onEnquiry(prefill)} className="btn-gold px-4 py-2 text-sm rounded-sm">+ New Enquiry</button></div>
+          <div className="flex justify-end"><button onClick={() => onEnquiry(prefill)} className="btn-gold px-4 py-2 text-sm rounded-sm">Estimate a Price</button></div>
           {enquiries.length === 0 && <p className="text-sm text-[#4a5568] bg-white border border-[#d4cbbf] p-6">You haven't sent any shipping enquiries yet.</p>}
           {enquiries.map((e: ClientEnquiry) => {
             const t = e.packageList?.length ? packageTotals(e.packageList, e.details.service || "Air Freight") : null;
