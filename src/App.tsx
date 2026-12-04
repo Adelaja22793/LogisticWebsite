@@ -48,7 +48,9 @@ type NavPage = "home" | "services" | "rates" | "how" | "about" | "contact" | "po
 
 // ─── Data ─────────────────────────────────────────────────────────────────────
 
-const SERVICES = [
+type Service = { icon: string; title: string; desc: string; detail: string; options?: { icon: string; title: string; desc: string }[]; wide?: boolean };
+
+const SERVICES: Service[] = [
   {
     icon: "✈",
     title: "International Air Freight",
@@ -76,14 +78,13 @@ const SERVICES = [
   {
     icon: "🚚",
     title: "Doorstep Delivery",
-    desc: "Final-mile delivery direct to your address at the destination. Safe, punctual, professionally handled.",
-    detail: "Tracked door delivery at destination countries with signature confirmation and real-time ETA updates.",
-  },
-  {
-    icon: "🏢",
-    title: "Office Pick-Up",
-    desc: "Collect your cleared shipment from our destination offices at your convenience — flexible collection hours.",
-    detail: "Our destination offices are staffed Mon–Sat. Bring your collection reference and valid ID for quick release.",
+    desc: "Once your cargo clears at the destination, choose how you receive it: delivered to your door, or collected from our office.",
+    detail: "Either way, our destination office calls you to arrange it, and you can follow every step with your tracking number.",
+    wide: true,
+    options: [
+      { icon: "🏠", title: "Delivery to your door", desc: "Final-mile delivery to your address, with proof of delivery and live tracking." },
+      { icon: "🏢", title: "Office pick-up", desc: "Collect from our destination office Mon–Sat. Bring your tracking number and a valid ID." },
+    ],
   },
 ];
 
@@ -390,12 +391,22 @@ function ServicesSection() {
           {SERVICES.map((s, i) => (
             <div
               key={s.title}
-              className="service-card bg-white border border-[#d4cbbf] p-8 cursor-pointer"
+              className={`service-card bg-white border border-[#d4cbbf] p-8 cursor-pointer ${s.wide ? "md:col-span-2" : ""}`}
               onClick={() => setActive(active === i ? null : i)}
             >
               <div className="text-4xl mb-5">{s.icon}</div>
               <h3 className="serif text-xl text-[#0B1929] mb-3">{s.title}</h3>
               <p className="text-[#4a5568] text-sm leading-relaxed">{s.desc}</p>
+              {s.options && (
+                <div className="grid sm:grid-cols-2 gap-3 mt-5">
+                  {s.options.map((o) => (
+                    <div key={o.title} className="bg-[#F5F0E8] border border-[#d4cbbf] p-4">
+                      <div className="text-[#0B1929] text-sm font-semibold mb-1">{o.icon} {o.title}</div>
+                      <p className="text-[#4a5568] text-xs leading-relaxed">{o.desc}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
               {active === i && (
                 <div className="mt-5 pt-5 border-t border-[#d4cbbf]">
                   <p className="text-[#0B1929] text-sm leading-relaxed">{s.detail}</p>
