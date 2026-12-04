@@ -6,7 +6,7 @@ import ClientPortal, { type LoginMode } from "./ClientPortal";
 import BankTransferBox from "./BankTransferBox";
 import { useInvoiceExtras, useVatPercent, vatLabel, describeExtra, DEFAULT_VAT } from "./invoiceExtras";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
-import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession } from "./adminStore";
+import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession, bookShipment } from "./adminStore";
 
 function naira(n: number): string {
   return "₦" + n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -283,7 +283,7 @@ function Hero({ onModal, onNav }: { onModal: (m: Modal) => void; onNav: (p: NavP
 
           <div className="flex flex-wrap gap-4">
             <button onClick={() => onModal("enquiry")} className="btn-gold px-8 py-3.5 rounded-sm text-sm">
-              Make an Enquiry
+              Get a Price & Book
             </button>
             <button onClick={() => onModal("track")} className="btn-outline px-8 py-3.5 rounded-sm text-sm">
               Track Shipment
@@ -869,8 +869,14 @@ function matchRate(rates: ShippingRate[], countryCode: string): ShippingRate | u
 type PackageRow = { id: number; label: string; weight: string; quantity: string; l: string; w: string; h: string };
 const newPackage = (id: number): PackageRow => ({ id, label: "", weight: "", quantity: "1", l: "", w: "", h: "" });
 
-// Price calculator only: customers see an estimate here; nothing is sent from this form.
-function EnquiryModal({ onClose }: { onClose: () => void; prefill?: { name: string; email: string; phone: string } }) {
+// Price calculator. Anyone can see an estimate; only customers signed in to an account can book.
+function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; signedIn: boolean; onAccount: (m: LoginMode) => void; prefill?: { name: string; email: string; phone: string } }) {
+  const [confirming, setConfirming] = useState(false);
+  const [extraNote, setExtraNote] = useState("");
+  const [sending, setSending] = useState(false);
+  const [bookErr, setBookErr] = useState("");
+  const [booked, setBooked] = useState<{ name: string; phone: string; email: string } | null>(null);
+  const confirmRef = useRef<HTMLDivElement>(null);
   const [rates, setRates] = useState<ShippingRate[]>([]);
   const [form, setForm] = useState({
     originCountry: DEFAULT_ORIGIN_COUNTRY, originCity: "Ikeja",
@@ -915,6 +921,56 @@ function EnquiryModal({ onClose }: { onClose: () => void; prefill?: { name: stri
   const total = subtotal + vat;
   const hasEstimate = rate && chargeableKg > 0;
 
+  const handleBook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!signedIn) return;
+    if (!confirming) {
+      setConfirming(true);
+      setTimeout(() => confirmRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+      return;
+    }
+    setSending(true); setBookErr("");
+    const shipDate = form.shipDateRaw
+      ? new Date(form.shipDateRaw + "T00:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
+      : "";
+    try {
+      const who = await bookShipment({
+        service: form.service,
+        origin: `${form.originCity}, ${countryName(form.originCountry)}`,
+        destination: `${form.destinationCity}, ${countryName(form.destinationCountry)}`,
+        shipDate,
+        packages: pkgCalc
+          .map((p, i) =>
+            `${i + 1}. ${p.label || "Package"} — ${p.qty} × ${p.weightNum} kg` +
+            (p.l && p.w && p.h ? `, ${p.l} × ${p.w} × ${p.h} cm` : ", no dimensions given")
+          )
+          .join("\n"),
+        totals: `${packages.length} package type${packages.length > 1 ? "s" : ""}, ${totalPieces} piece${totalPieces > 1 ? "s" : ""} · actual ${actualKg.toFixed(2)} kg · volumetric ${volKg.toFixed(2)} kg`,
+        chargeableWeight: chargeableKg ? `${chargeableKg.toFixed(2)} kg` : "",
+        estimate: hasEstimate ? `${naira(total)} (${rate!.route}, ₦${perKg.toLocaleString("en-NG")}/kg${vatPercent > 0 ? ` incl. ${vatPercent}% VAT` : ""})` : "",
+        cargo: form.cargo,
+        notes: extraNote.trim(),
+        receiveBy: form.receiveBy === "door" ? "Doorstep delivery" : form.receiveBy === "pickup" ? "Office pick-up" : "",
+        addOns: [form.packaging && "Cargo packaging", form.warehousing && "Cargo warehousing"].filter(Boolean).join(", "),
+        packageList: pkgCalc.map((p) => ({ label: p.label.trim(), weight: p.weightNum, quantity: p.qty, dimensions: { l: p.l, w: p.w, h: p.h } })),
+      });
+      setBooked(who);
+    } catch (err) {
+      setBookErr(err instanceof Error ? err.message : "Sorry, something went wrong. Please try again.");
+    } finally { setSending(false); }
+  };
+
+  if (booked) return (
+    <ModalWrapper onClose={onClose} title="Booking Sent">
+      <div className="text-center py-8">
+        <div className="w-16 h-16 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] text-3xl mx-auto mb-5">✓</div>
+        <h3 className="serif text-xl text-[#0B1929] mb-2">Thank you, {booked.name}!</h3>
+        <p className="text-[#4a5568] text-sm">We've received your booking. Our team will contact you on {booked.phone || booked.email} to confirm the price and tell you where to drop off your cargo.</p>
+        <p className="text-[#4a5568] text-xs mt-3">You can see it any time under Enquiries in your account.</p>
+      </div>
+    </ModalWrapper>
+  );
+
   const input = "w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm";
   const label = "text-xs text-[#4a5568] uppercase tracking-wide block mb-1";
   const section = "text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3";
@@ -931,7 +987,7 @@ function EnquiryModal({ onClose }: { onClose: () => void; prefill?: { name: stri
 
   return (
     <ModalWrapper onClose={onClose} title="Price Estimate" wide>
-      <form onSubmit={(e) => e.preventDefault()} className="space-y-6 relative">
+      <form onSubmit={handleBook} className="space-y-6 relative">
         {/* Route */}
         <div>
           <div className={section}>Shipment Route</div>
@@ -1092,12 +1148,35 @@ function EnquiryModal({ onClose }: { onClose: () => void; prefill?: { name: stri
           ) : (
             <p className="text-white/40 text-xs border-t border-white/10 pt-4">
               {!rate
-                ? "We don't have a listed rate for this route yet — contact us for a custom quote."
+                ? "We don't have a listed rate for this route yet — book it and we'll send you a custom quote."
                 : "Enter package weights to see an estimate."}
             </p>
           )}
-          <p className="text-white/30 text-[11px] mt-3">Indicative only. Excludes duties, taxes, destination charges and packaging. Contact us to confirm your quote.</p>
+          <p className="text-white/30 text-[11px] mt-3">Indicative only. Excludes duties, taxes, destination charges and packaging. Your confirmed price comes when you book.</p>
         </div>
+
+        {!signedIn ? (
+          <div className="border border-[#d4cbbf] bg-[#F5F0E8]/60 p-5 text-center">
+            <p className="text-sm text-[#0B1929] font-medium mb-1">Ready to ship?</p>
+            <p className="text-xs text-[#4a5568] mb-4">Create a free account to book this shipment and follow it from drop-off to delivery.</p>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <button type="button" onClick={() => onAccount("register")} className="btn-gold py-3 text-sm rounded-sm font-semibold">Register to Book</button>
+              <button type="button" onClick={() => onAccount("signin")} className="py-3 text-sm rounded-sm border border-[#0B1929] text-[#0B1929] font-medium hover:bg-[#0B1929]/5">I have an account: Sign In</button>
+            </div>
+          </div>
+        ) : !confirming ? (
+          <button type="submit" className="w-full btn-gold py-3 text-sm rounded-sm font-semibold">Book This Shipment</button>
+        ) : (
+          <div ref={confirmRef} className="border border-[#C9A84C] p-5 scroll-mt-4">
+            <div className={section}>Confirm your booking</div>
+            <p className="text-sm text-[#4a5568] mb-3">We'll use the name and phone number on your account. You can change them under Profile.</p>
+            <label className={label}>Anything else we should know?</label>
+            <textarea rows={2} value={extraNote} onChange={(e) => setExtraNote(e.target.value)} className={`${input} resize-none mb-4`} placeholder="Special handling, when you can drop off the cargo, etc." />
+            {bookErr && <p className="text-red-500 text-sm mb-3">{bookErr}</p>}
+            <button type="submit" disabled={sending} className="w-full btn-gold py-3 text-sm rounded-sm font-semibold disabled:opacity-60">{sending ? "Sending…" : "Send Booking"}</button>
+            <p className="text-[11px] text-[#4a5568] mt-2 text-center">Nothing is charged now. You'll pay on your invoice once we've registered the shipment.</p>
+          </div>
+        )}
 
       </form>
     </ModalWrapper>
@@ -1903,7 +1982,8 @@ function App() {
 
       {/* Modals */}
       {modal === "track" && <TrackModal initialRef={trackRef} onClose={() => { setTrackRef(""); setModal(null); }} />}
-      {modal === "enquiry" && <EnquiryModal prefill={enquiryPrefill} onClose={() => { setModal(null); setPortalKey((k) => k + 1); }} />}
+      {modal === "enquiry" && <EnquiryModal prefill={enquiryPrefill} signedIn={clientSignedIn}
+        onAccount={(m) => { setModal(null); setPortalMode(m); setPortalKey((k) => k + 1); setPage("portal"); }} onClose={() => { setModal(null); setPortalKey((k) => k + 1); }} />}
       {modal === "invoice" && <InvoiceModal preset={invoicePreset} onClose={() => setModal(null)} onPaid={(r) => { setModal(null); setPayRef(r); }} />}
       {modal === "payment" && <PaymentModal preset={invoicePreset} onClose={() => setModal(null)} onPaid={(r) => { setModal(null); setPayRef(r); }} />}
       {payRef && <PaymentResultModal reference={payRef} cancelled={payCancelled} onClose={() => { setPayRef(null); setPortalKey((k) => k + 1); }} />}

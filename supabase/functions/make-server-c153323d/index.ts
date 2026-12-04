@@ -738,7 +738,7 @@ ${rows.map(([k, v]) => `<tr><td style="padding:10px 12px;border-bottom:1px solid
       body: JSON.stringify({
         from,
         to: [to],
-        reply_to: e.email,
+        ...(e.email && { reply_to: e.email }),
         subject: `New ${label} from ${e.name}`,
         html,
         text,
@@ -1592,6 +1592,50 @@ app.put(`${P}/client/profile`, async (c) => {
   } catch (e) {
     console.log("PUT /client/profile failed:", e);
     return c.json({ error: "Could not save your profile." }, 500);
+  }
+});
+
+// Signed-in customers book a shipment from the Price Estimate. It's saved as a shipping enquiry
+// (admin → Enquiries, ready to register as a shipment) under the customer's own name and phone, so it
+// also shows in their account.
+app.post(`${P}/client/book`, async (c) => {
+  try {
+    const id = c.get("clientEmail") as string;
+    const b = await c.req.json().catch(() => ({}));
+    const ip = (c.req.header("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
+    if (await rateLimited(ip)) return c.json({ error: "Too many requests. Please wait a few minutes, or call us." }, 429);
+
+    const byPhone = isPhoneId(id);
+    const account: ClientAccount | undefined = byPhone ? await kv.get(accountKey(id.slice(4))) : undefined;
+    const profile = (await kv.get(profileKey(id))) as ClientProfile | undefined;
+    const latest = (await clientShipments(id))[0];
+    const name = profile?.name || account?.name || latest?.clientName || "";
+    const phone = byPhone ? (account?.phone || profile?.phone || `+${id.slice(4)}`) : (profile?.phone || latest?.clientPhone || "");
+    const email = byPhone ? (account?.email || (latest?.clientEmail || "").trim().toLowerCase()) : id;
+    if (!name) return c.json({ error: "Please add your name under Profile first." }, 400);
+
+    const details: Record<string, string> = {};
+    for (const k of Object.keys(ENQUIRY_FIELDS.enquiry)) {
+      const v = str(b[k], k === "cargo" || k === "notes" || k === "packages" ? 3000 : 300);
+      if (v) details[k] = v;
+    }
+    if (!details.destination || !details.cargo) return c.json({ error: "Please fill in the destination and cargo description." }, 400);
+    details.notes = ["BOOKING from a registered customer.", details.notes].filter(Boolean).join("\n");
+
+    const createdAt = new Date().toISOString();
+    const eid = `${createdAt.replace(/[-:.TZ]/g, "")}-${b64url(crypto.getRandomValues(new Uint8Array(4)))}`;
+    const enquiry: Enquiry = {
+      id: eid, type: "enquiry", name, email, phone, details, createdAt,
+      packageList: sanitizePackages(b.packageList), status: "new", emailed: false,
+    };
+    await kv.set(enquiryKey(eid), enquiry);
+    const mail = await sendEnquiryEmail(enquiry);
+    if (mail.ok) await kv.set(enquiryKey(eid), { ...enquiry, emailed: true });
+    await logEvent({ by: "customer", byName: name, area: "enquiry", target: eid, action: "Customer booked a shipment", details: [`${details.origin || ""} → ${details.destination}`, ...(details.estimate ? [`Estimate: ${details.estimate}`] : [])] });
+    return c.json({ ok: true, name, phone, email }, 201);
+  } catch (e) {
+    console.log("POST /client/book failed:", e);
+    return c.json({ error: "Sorry, we couldn't send your booking. Please try again or call us." }, 500);
   }
 });
 

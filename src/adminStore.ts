@@ -602,6 +602,11 @@ export async function loginClientByPassword(phone: string, password: string): Pr
   return s;
 }
 
+/** Signed-in customers only: send a booking from the Price Estimate. */
+export async function bookShipment(data: Record<string, unknown>): Promise<{ name: string; phone: string; email: string }> {
+  return request("/client/book", { method: "POST", body: JSON.stringify(data) }, false, true);
+}
+
 export async function setClientPassword(password: string): Promise<void> {
   await request("/client/password", { method: "PUT", body: JSON.stringify({ password }) }, false, true);
 }
