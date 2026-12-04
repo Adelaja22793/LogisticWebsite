@@ -50,6 +50,7 @@ import {
   setEnquiryStatus,
   deleteEnquiry,
 } from "./adminStore";
+import DataTable, { type Column } from "./DataTable";
 import AdminShell, { type IconName, type ShellNavItem } from "./AdminShell";
 import { useSiteContact, setSiteContact, getSiteContact, type SiteContact } from "./siteContact";
 import { waNumber, whatsAppLink, whatsAppText } from "./whatsapp";
@@ -1132,7 +1133,6 @@ function ActivityLog() {
   const [err, setErr] = useState("");
   const [person, setPerson] = useState("");
   const [area, setArea] = useState("");
-  const [search, setSearch] = useState("");
   const [hideSignIns, setHideSignIns] = useState(true);
 
   useEffect(() => {
@@ -1141,81 +1141,76 @@ function ActivityLog() {
   }, [days]);
 
   const people = [...new Map((entries ?? []).map((e) => [e.by, e.byName])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
-  const q = search.trim().toLowerCase();
   const rows = (entries ?? []).filter((e) =>
-    (!person || e.by === person) && (!area || e.area === area) && (!hideSignIns || area === "account" || e.area !== "account")
-    && (!q || [e.target, e.action, e.byName, ...e.details].some((v) => v.toLowerCase().includes(q))));
+    (!person || e.by === person) && (!area || e.area === area) && (!hideSignIns || area === "account" || e.area !== "account"));
+  const itemName = (e: ActivityEntry) => (e.area === "rates" ? "Rate card" : e.area === "settings" ? "Contact details" : e.target);
+  const keyOf = (e: ActivityEntry) => `${e.at}|${e.by}|${e.target}|${e.action}`;
 
-  const download = () => {
-    const csv = toCsv([["When", "Who", "Username", "Area", "Item", "Action", "Details"],
-      ...rows.map((e) => [e.at, e.byName, e.by, AREA_LABEL[e.area], e.target, e.action, e.details.join("; ")])]);
-    const url = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
-    const a = document.createElement("a");
-    a.href = url; a.download = `hamsy-g-activity-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
-    URL.revokeObjectURL(url);
-  };
+  const columns: Column<ActivityEntry>[] = [
+    { id: "when", header: "When", hideable: false, sort: (e) => e.at, csv: (e) => e.at,
+      cell: (e) => <span className="mono text-xs text-[#4a5568] whitespace-nowrap">{whenText(e.at)}</span> },
+    { id: "who", header: "Who", sort: (e) => e.byName, csv: (e) => `${e.byName} (${e.by})`, search: (e) => `${e.byName} ${e.by}`,
+      cell: (e) => <div className="whitespace-nowrap"><div className="text-[#0B1929]">{e.byName}</div><div className="text-xs text-[#4a5568] mono">{e.by}</div></div> },
+    { id: "area", header: "Area", sort: (e) => AREA_LABEL[e.area], csv: (e) => AREA_LABEL[e.area],
+      cell: (e) => <span className="text-[10px] uppercase tracking-wider text-[#4a5568] whitespace-nowrap">{AREA_LABEL[e.area]}</span> },
+    { id: "item", header: "Item", sort: itemName, csv: itemName, search: itemName,
+      cell: (e) => <span className={`whitespace-nowrap ${e.area === "shipment" ? "mono text-[#C9A84C]" : "text-[#0B1929]"}`}>{itemName(e)}</span> },
+    { id: "change", header: "What changed", hideable: false, sort: (e) => e.action, csv: (e) => [e.action, ...e.details].join("; "), search: (e) => [e.action, ...e.details].join(" "),
+      cell: (e) => (
+        <div>
+          <div className="text-[#0B1929] font-medium">{e.action}{e.ownerOnly && <span className="ml-2 text-[10px] text-[#9a7b2e]">🔒</span>}</div>
+          {e.details.map((d, j) => <div key={j} className="text-xs text-[#4a5568] whitespace-pre-line">{d}</div>)}
+        </div>
+      ) },
+  ];
 
-  const sel = "block mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]";
+  const sel = "border border-[#d4cbbf] bg-white px-3 py-2.5 text-sm text-[#0B1929] rounded-sm";
   return (
-    <div className="bg-white border border-[#d4cbbf] p-6">
-      <div className="flex flex-wrap items-end gap-4 mb-5">
-        <div className="mr-auto">
-          <h2 className="serif text-2xl text-[#0B1929]">Activity Log</h2>
-          <p className="text-xs text-[#4a5568] mt-1">Who changed what, and when. 🔒 Owners only.</p>
-        </div>
-        <label className="text-xs text-[#4a5568]">Period
-          <select value={days} onChange={(e) => setDays(Number(e.target.value))} className={sel}>
-            <option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={0}>Everything</option>
-          </select>
-        </label>
-        <label className="text-xs text-[#4a5568]">Person
-          <select value={person} onChange={(e) => setPerson(e.target.value)} className={sel}>
-            <option value="">Everyone</option>{people.map(([u, n]) => <option key={u} value={u}>{n}</option>)}
-          </select>
-        </label>
-        <label className="text-xs text-[#4a5568]">Area
-          <select value={area} onChange={(e) => setArea(e.target.value)} className={sel}>
-            <option value="">All areas</option>{Object.entries(AREA_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-          </select>
-        </label>
-        <label className="text-xs text-[#4a5568] min-w-[180px]">Search
-          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="HGG-…, client, status…" className={`${sel} w-full`} />
-        </label>
-        <label className="text-xs text-[#4a5568] flex items-center gap-2 pb-2.5">
-          <input type="checkbox" checked={hideSignIns} onChange={(e) => setHideSignIns(e.target.checked)} className="accent-[#C9A84C]" /> Hide sign-ins
-        </label>
-        <button onClick={download} disabled={rows.length === 0} className="border border-[#0B1929] text-[#0B1929] px-4 py-2 text-sm disabled:opacity-50">⬇ CSV</button>
+    <div className="bg-white border border-[#d4cbbf] p-4 sm:p-6">
+      <div className="mb-5">
+        <h2 className="serif text-2xl text-[#0B1929]">Activity Log</h2>
+        <p className="text-xs text-[#4a5568] mt-1">Who changed what, and when. 🔒 Owners only. The log starts from the day this feature went live.</p>
       </div>
-      {err && <p className="text-red-500 text-sm">{err}</p>}
-      {!entries && !err && <p className="text-[#4a5568] text-sm">Loading…</p>}
-      {entries && rows.length === 0 && <p className="text-[#4a5568] text-sm py-6">Nothing recorded for these filters. The log starts from the day this feature went live.</p>}
-      {rows.length > 0 && (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-sm">
-            <thead>
-              <tr className="border-b border-[#d4cbbf] text-left text-[#4a5568] text-xs tracking-widest uppercase">
-                <th className="pb-3 pr-3 font-medium">When</th><th className="pb-3 pr-3 font-medium">Who</th>
-                <th className="pb-3 pr-3 font-medium">Item</th><th className="pb-3 font-medium">What changed</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((e, i) => (
-                <tr key={i} className="border-b border-[#d4cbbf]/40 align-top">
-                  <td className="py-3 pr-3 mono text-xs text-[#4a5568] whitespace-nowrap">{whenText(e.at)}</td>
-                  <td className="py-3 pr-3 whitespace-nowrap"><div className="text-[#0B1929]">{e.byName}</div><div className="text-xs text-[#4a5568] mono">{e.by}</div></td>
-                  <td className="py-3 pr-3 whitespace-nowrap">
-                    <div className="text-[10px] uppercase tracking-wider text-[#4a5568]">{AREA_LABEL[e.area]}</div>
-                    <div className={e.area === "shipment" ? "mono text-[#C9A84C]" : "text-[#0B1929]"}>{e.area === "rates" ? "Rate card" : e.area === "settings" ? "Contact details" : e.target}</div>
-                  </td>
-                  <td className="py-3">
-                    <div className="text-[#0B1929] font-medium">{e.action}{e.ownerOnly && <span className="ml-2 text-[10px] text-[#9a7b2e]">🔒</span>}</div>
-                    {e.details.map((d, j) => <div key={j} className="text-xs text-[#4a5568]">{d}</div>)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {err && <p className="text-red-500 text-sm mb-3">{err}</p>}
+      {!entries && !err ? <p className="text-[#4a5568] text-sm">Loading…</p> : (
+        <DataTable
+          id="activity"
+          exportName="hamsy-g-activity"
+          rows={rows}
+          columns={columns}
+          rowKey={keyOf}
+          defaultSort={{ col: "when", dir: "desc" }}
+          searchPlaceholder="Search HGG-…, client, status…"
+          emptyText="Nothing recorded for these filters."
+          minWidth={820}
+          filters={
+            <>
+              <select value={days} onChange={(e) => setDays(Number(e.target.value))} aria-label="Period" className={sel}>
+                <option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={0}>Everything</option>
+              </select>
+              <select value={person} onChange={(e) => setPerson(e.target.value)} aria-label="Person" className={sel}>
+                <option value="">Everyone</option>{people.map(([u, n]) => <option key={u} value={u}>{n}</option>)}
+              </select>
+              <select value={area} onChange={(e) => setArea(e.target.value)} aria-label="Area" className={sel}>
+                <option value="">All areas</option>{Object.entries(AREA_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+              </select>
+              <label className="text-sm text-[#4a5568] flex items-center gap-2 px-1">
+                <input type="checkbox" checked={hideSignIns} onChange={(e) => setHideSignIns(e.target.checked)} className="accent-[#C9A84C]" /> Hide sign-ins
+              </label>
+            </>
+          }
+          mobileCard={(e) => (
+            <div className="border border-[#d4cbbf] p-4">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className={e.area === "shipment" ? "mono text-[#C9A84C]" : "text-[#0B1929] font-medium"}>{itemName(e)}</span>
+                <span className="mono text-[#4a5568]">{whenText(e.at)}</span>
+              </div>
+              <div className="text-[#0B1929] font-medium text-sm mt-1.5">{e.action}{e.ownerOnly && <span className="ml-2 text-[10px] text-[#9a7b2e]">🔒</span>}</div>
+              {e.details.map((d, j) => <div key={j} className="text-xs text-[#4a5568] whitespace-pre-line">{d}</div>)}
+              <div className="text-xs text-[#4a5568] mt-2">by {e.byName} · {AREA_LABEL[e.area]}</div>
+            </div>
+          )}
+        />
       )}
     </div>
   );
@@ -1443,7 +1438,6 @@ function BulkUpdateDialog({ shipments, onClose, onDone, onFinished }: {
 
 function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefresh: () => void }) {
   const [editing, setEditing] = useState<Shipment | null>(null);
-  const [search, setSearch] = useState("");
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [printing, setPrinting] = useState<Shipment | null>(null);
   const showProfit = currentUser()?.role === "owner";
@@ -1462,22 +1456,13 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
   const [bulkLabels, setBulkLabels] = useState<string | null>(null);
   const bulkFrame = useRef<HTMLIFrameElement>(null);
 
-  const q = search.trim().toLowerCase();
   const countries = [...new Set(shipments.map(countryOfShipment))].filter(Boolean).sort();
   const statuses = [...new Set(shipments.map((s) => s.status))].sort();
   const filtered = shipments.filter((s) =>
     (!statusFilter || s.status === statusFilter) &&
-    (!countryFilter || countryOfShipment(s) === countryFilter) &&
-    (!q || [s.ref, s.clientName, s.destination, s.batch ?? "", s.clientPhone].some((v) => v.toLowerCase().includes(q)))
+    (!countryFilter || countryOfShipment(s) === countryFilter)
   );
   const chosen = shipments.filter((s) => selected.has(s.ref));
-  const allShownSelected = filtered.length > 0 && filtered.every((s) => selected.has(s.ref));
-  const toggleOne = (ref: string) => setSelected((cur) => { const n = new Set(cur); if (n.has(ref)) n.delete(ref); else n.add(ref); return n; });
-  const toggleAllShown = () => setSelected((cur) => {
-    const n = new Set(cur);
-    if (allShownSelected) filtered.forEach((s) => n.delete(s.ref)); else filtered.forEach((s) => n.add(s.ref));
-    return n;
-  });
   const printSelectedLabels = () => {
     const list = chosen.map((shipment) => {
       let receiver: Receiver = { name: "", phone: "", address: "" };
@@ -1504,109 +1489,120 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
     s.includes("Transit") || s.includes("Departed") ? "bg-blue-100 text-blue-700" :
     "bg-[#F5F0E8] text-[#4a5568]";
 
+  const weightOf = (s: Shipment) => packageTotals(getPackages(s), s.service).actualKg;
+  const profitOf = (s: Shipment) => (hasCosts(s) ? shipmentRevenue(s) - shipmentCost(s) : null);
+  const actions = (s: Shipment, wide = false) => (
+    <div className="flex gap-1.5">
+      <button onClick={() => setEditing(s)} className="text-xs px-3 py-1.5 bg-[#0B1929] text-white hover:bg-[#122138] transition-colors">Update</button>
+      <button onClick={() => setPrinting(s)} title="Print waybill and labels" aria-label={`Print ${s.ref}`}
+        className="text-xs px-2 py-1.5 border border-[#C9A84C] text-[#0B1929] hover:bg-[#F5F0E8] transition-colors inline-flex items-center gap-1">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth={1.8} aria-hidden="true"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z" /></svg>
+        {wide && "Print"}
+      </button>
+      <button onClick={() => setConfirmDel(s.ref)} title="Delete shipment" aria-label={`Delete ${s.ref}`}
+        className="text-xs px-2 py-1.5 border border-red-200 text-red-500 hover:bg-red-50 transition-colors inline-flex items-center gap-1">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth={1.8} aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" /></svg>
+        {wide && "Delete"}
+      </button>
+    </div>
+  );
+  const statusBadge = (s: Shipment) => (
+    <>
+      <span className={`inline-block px-2 py-1 text-xs rounded-sm font-medium whitespace-nowrap ${getColor(s.status)}`}>{s.status}</span>
+      {s.delivery && (
+        <button onClick={() => openPod(s)} className="block mt-1 text-xs text-[#C9A84C] hover:underline" title="View proof of delivery">✓ Proof of delivery</button>
+      )}
+    </>
+  );
+  const columns: Column<Shipment>[] = [
+    { id: "ref", header: "Reference", hideable: false, sort: (s) => s.ref, csv: (s) => s.ref, search: (s) => `${s.ref} ${s.batch ?? ""}`,
+      cell: (s) => <div className="mono text-[#C9A84C] font-medium whitespace-nowrap">{s.ref}{s.batch && <div className="text-[10px] text-[#4a5568] font-normal">📦 {s.batch}</div>}</div> },
+    { id: "created", header: "Registered", defaultHidden: true, sort: (s) => s.createdAt, csv: (s) => s.createdAt.slice(0, 10),
+      cell: (s) => <span className="mono text-xs text-[#4a5568] whitespace-nowrap">{new Date(s.createdAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span> },
+    { id: "client", header: "Client", sort: (s) => s.clientName.toLowerCase(), csv: (s) => s.clientName, search: (s) => `${s.clientName} ${s.clientPhone} ${s.clientEmail}`,
+      cell: (s) => <><div className="text-[#0B1929] font-medium whitespace-nowrap">{s.clientName}</div><div className="text-[#4a5568] text-xs whitespace-nowrap">{s.clientPhone}</div></> },
+    { id: "route", header: "Route", sort: (s) => s.destination.toLowerCase(), csv: (s) => `${s.origin} → ${s.destination}`, search: (s) => `${s.origin} ${s.destination}`,
+      cell: (s) => <div className="text-xs whitespace-nowrap"><div className="text-[#0B1929]">→ {s.destination}</div><div className="text-[#4a5568]">from {s.origin}</div></div> },
+    { id: "service", header: "Service", sort: (s) => s.service, csv: (s) => s.service, search: (s) => s.service,
+      cell: (s) => <div className="text-[#4a5568] text-xs">{s.service}<ServiceTags s={s} /></div> },
+    { id: "weight", header: "Weight / Qty", defaultHidden: true, sort: weightOf, csv: (s) => weightOf(s).toFixed(1),
+      cell: (s) => {
+        const pk = getPackages(s);
+        const t = packageTotals(pk, s.service);
+        return pk.length > 1 ? (
+          <div className="mono text-[#0B1929] text-xs"><div>{t.actualKg.toFixed(1)}kg total</div><div className="text-[#4a5568]">{pk.length} packages · {t.pieces} pcs</div></div>
+        ) : (
+          <div className="mono text-[#0B1929] text-xs whitespace-nowrap">
+            <div>{pk[0].weight}kg × {pk[0].quantity}</div>
+            {pk[0].dimensions.l > 0 && <div className="text-[#4a5568]">{pk[0].dimensions.l}×{pk[0].dimensions.w}×{pk[0].dimensions.h}cm</div>}
+          </div>
+        );
+      } },
+    { id: "price", header: "Est. Price", align: "right", sort: (s) => s.estimatedPrice || 0, csv: (s) => s.estimatedPrice || 0,
+      cell: (s) => <span className="mono text-[#C9A84C] font-semibold whitespace-nowrap">{s.estimatedPrice ? fmt(s.estimatedPrice) : "—"}</span> },
+    ...(showProfit ? [{ id: "profit", header: "Profit", align: "right" as const, sort: (s: Shipment) => profitOf(s) ?? -Infinity, csv: (s: Shipment) => profitOf(s) ?? "",
+      cell: (s: Shipment) => { const p = profitOf(s); return p === null ? <span className="text-[#9a7b2e] text-xs whitespace-nowrap" title="Costs not entered yet">No costs yet</span> : <span className={`mono text-xs font-semibold whitespace-nowrap ${p >= 0 ? "text-green-700" : "text-red-600"}`}>{fmt(p)}</span>; } }] : []),
+    { id: "status", header: "Status", sort: (s) => s.status, csv: (s) => s.status, search: (s) => s.status, cell: statusBadge },
+    { id: "eta", header: "ETA", sort: (s) => s.eta || "", csv: (s) => s.eta || "", cell: (s) => <span className="text-[#4a5568] text-xs mono whitespace-nowrap">{s.eta || "—"}</span> },
+    { id: "actions", header: "Actions", hideable: false, stickyRight: true, cell: (s) => actions(s) },
+  ];
+
+  const sel = "px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white";
   return (
     <>
-      <div className="mb-4 flex flex-wrap gap-3">
-        <input value={search} onChange={(e) => setSearch(e.target.value)} className="px-4 py-2.5 border border-[#d4cbbf] text-sm rounded-sm w-full md:w-72" placeholder="Search ref, client, destination, batch…" />
-        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Filter by status" className="px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white">
-          <option value="">All statuses</option>{statuses.map((o) => <option key={o}>{o}</option>)}
-        </select>
-        <select value={countryFilter} onChange={(e) => setCountryFilter(e.target.value)} aria-label="Filter by destination" className="px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white">
-          <option value="">All destinations</option>{countries.map((o) => <option key={o}>{o}</option>)}
-        </select>
-      </div>
-      {selected.size > 0 && (
-        <div className="bg-[#0B1929] text-white flex flex-wrap items-center gap-3 px-4 py-3 mb-4 sticky top-0 z-10">
-          <span className="text-[#C9A84C] font-semibold text-sm">{selected.size} selected</span>
-          <button onClick={() => setBulkOpen(true)} className="btn-gold px-4 py-2 text-sm rounded-sm">Update selected</button>
-          <button onClick={printSelectedLabels} className="border border-white/30 px-4 py-2 text-sm rounded-sm hover:bg-white/10">🖨 Print labels</button>
-          <button onClick={() => setSelected(new Set())} className="ml-auto border border-white/30 px-4 py-2 text-sm rounded-sm hover:bg-white/10">Clear</button>
-        </div>
-      )}
-      {filtered.length === 0 ? (
-        <div className="text-center py-16 text-[#4a5568] text-sm">
-          <div className="text-4xl mb-3">📦</div>
-          {search || statusFilter || countryFilter ? "No matching shipments." : "No shipments registered yet."}
-        </div>
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[900px] text-sm">
-            <thead>
-              <tr className="border-b border-[#d4cbbf]">
-                <th className="pb-3 pr-3 w-8">
-                  <input type="checkbox" checked={allShownSelected} onChange={toggleAllShown} aria-label="Select all shown shipments" className="w-4 h-4 accent-[#C9A84C] cursor-pointer" />
-                </th>
-                {["Reference", "Client", "Route", "Service", "Weight / Qty", "Est. Price", ...(showProfit ? ["Profit"] : []), "Status", "ETA", "Actions"].map((h) => (
-                  <th key={h} className="text-left text-[#4a5568] text-xs tracking-widest uppercase pb-3 font-medium pr-3">{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((s) => (
-                <tr key={s.ref} className={`border-b border-[#d4cbbf]/40 hover:bg-[#F5F0E8] transition-colors ${selected.has(s.ref) ? "bg-[#faf5e8]" : ""}`}>
-                  <td className="py-3 pr-3">
-                    <input type="checkbox" checked={selected.has(s.ref)} onChange={() => toggleOne(s.ref)} aria-label={`Select ${s.ref}`} className="w-4 h-4 accent-[#C9A84C] cursor-pointer" />
-                  </td>
-                  <td className="py-3 pr-3 mono text-[#C9A84C] font-medium">
-                    {s.ref}
-                    {s.batch && <div className="text-[10px] text-[#4a5568] font-normal">📦 {s.batch}</div>}
-                  </td>
-                  <td className="py-3 pr-3">
-                    <div className="text-[#0B1929] font-medium">{s.clientName}</div>
-                    <div className="text-[#4a5568] text-xs">{s.clientPhone}</div>
-                  </td>
-                  <td className="py-3 pr-3 text-[#4a5568] text-xs">
-                    <div>{s.origin}</div><div>→ {s.destination}</div>
-                  </td>
-                  <td className="py-3 pr-3 text-[#4a5568] text-xs">{s.service}<ServiceTags s={s} /></td>
-                  <td className="py-3 pr-3 mono text-[#0B1929] text-xs">
-                    {(() => {
-                      const pk = getPackages(s);
-                      const t = packageTotals(pk, s.service);
-                      return pk.length > 1 ? (
-                        <>
-                          <div>{t.actualKg.toFixed(1)}kg total</div>
-                          <div className="text-[#4a5568]">{pk.length} packages · {t.pieces} pcs</div>
-                        </>
-                      ) : (
-                        <>
-                          <div>{pk[0].weight}kg × {pk[0].quantity}</div>
-                          {pk[0].dimensions.l > 0 && (
-                            <div className="text-[#4a5568]">{pk[0].dimensions.l}×{pk[0].dimensions.w}×{pk[0].dimensions.h}cm</div>
-                          )}
-                        </>
-                      );
-                    })()}
-                  </td>
-                  <td className="py-3 pr-3 mono text-[#C9A84C] font-semibold">{s.estimatedPrice ? fmt(s.estimatedPrice) : "—"}</td>
-                  {showProfit && (
-                    <td className="py-3 pr-3 text-xs">
-                      {hasCosts(s) ? (() => {
-                        const p = shipmentRevenue(s) - shipmentCost(s);
-                        return <span className={`mono font-semibold ${p >= 0 ? "text-green-700" : "text-red-600"}`}>{fmt(p)}</span>;
-                      })() : <span className="text-[#9a7b2e]">Costs not entered</span>}
-                    </td>
-                  )}
-                  <td className="py-3 pr-3">
-                    <span className={`px-2 py-1 text-xs rounded-sm font-medium ${getColor(s.status)}`}>{s.status}</span>
-                    {s.delivery && (
-                      <button onClick={() => openPod(s)} className="block mt-1 text-xs text-[#C9A84C] hover:underline" title="View proof of delivery">✓ Proof of delivery</button>
-                    )}
-                  </td>
-                  <td className="py-3 pr-3 text-[#4a5568] text-xs mono">{s.eta || "—"}</td>
-                  <td className="py-3">
-                    <div className="flex gap-2">
-                      <button onClick={() => setEditing(s)} className="text-xs px-3 py-1.5 bg-[#0B1929] text-white hover:bg-[#122138] transition-colors">Update</button>
-                      <button onClick={() => setPrinting(s)} className="text-xs px-3 py-1.5 border border-[#C9A84C] text-[#0B1929] hover:bg-[#F5F0E8] transition-colors" title="Waybill and shipping labels">Print</button>
-                      <button onClick={() => setConfirmDel(s.ref)} className="text-xs px-3 py-1.5 border border-red-200 text-red-500 hover:bg-red-50 transition-colors">Delete</button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      <DataTable
+        id="shipments"
+        exportName="hamsy-g-shipments"
+        rows={filtered}
+        columns={columns}
+        rowKey={(s) => s.ref}
+        defaultSort={{ col: "created", dir: "desc" }}
+        searchPlaceholder="Search ref, client, phone, city, batch…"
+        emptyText={statusFilter || countryFilter ? "No shipments match these filters." : "No shipments registered yet."}
+        minWidth={showProfit ? 1000 : 900}
+        filters={
+          <>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Filter by status" className={sel}>
+              <option value="">All statuses</option>{statuses.map((o) => <option key={o}>{o}</option>)}
+            </select>
+            <select value={countryFilter} onChange={(e) => setCountryFilter(e.target.value)} aria-label="Filter by destination" className={sel}>
+              <option value="">All destinations</option>{countries.map((o) => <option key={o}>{o}</option>)}
+            </select>
+          </>
+        }
+        selectable
+        selected={selected}
+        onSelectedChange={setSelected}
+        bulkBar={
+          <div className="bg-[#0B1929] text-white flex flex-wrap items-center gap-3 px-4 py-3 mb-4 sticky top-14 lg:top-0 z-10">
+            <span className="text-[#C9A84C] font-semibold text-sm">{selected.size} selected</span>
+            <button onClick={() => setBulkOpen(true)} className="btn-gold px-4 py-2 text-sm rounded-sm">Update selected</button>
+            <button onClick={printSelectedLabels} className="border border-white/30 px-4 py-2 text-sm rounded-sm hover:bg-white/10">🖨 Print labels</button>
+            <button onClick={() => setSelected(new Set())} className="ml-auto border border-white/30 px-4 py-2 text-sm rounded-sm hover:bg-white/10">Clear</button>
+          </div>
+        }
+        mobileCard={(s, check) => (
+          <div className={`bg-white border p-4 ${selected.has(s.ref) ? "border-[#C9A84C] bg-[#faf5e8]" : "border-[#d4cbbf]"}`}>
+            <div className="flex items-start gap-3">
+              {check}
+              <div className="flex-1 min-w-0">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="mono text-[#C9A84C] font-medium text-sm">{s.ref}</div>
+                  <div className="text-right">{statusBadge(s)}</div>
+                </div>
+                <div className="text-[#0B1929] font-medium mt-1">{s.clientName}</div>
+                <div className="text-xs text-[#4a5568]">{s.origin} → {s.destination}</div>
+                <div className="flex items-center justify-between mt-2 text-xs">
+                  <span className="text-[#4a5568]">{s.service} · {weightOf(s).toFixed(1)}kg{s.eta ? ` · ETA ${s.eta}` : ""}</span>
+                  <span className="mono text-[#C9A84C] font-semibold">{s.estimatedPrice ? fmt(s.estimatedPrice) : ""}</span>
+                </div>
+                <ServiceTags s={s} />
+                <div className="mt-3">{actions(s, true)}</div>
+              </div>
+            </div>
+          </div>
+        )}
+      />
       {editing && <StatusEditor shipment={editing} onSaved={onRefresh} onClose={() => setEditing(null)} />}
       {printing && <PrintDocsDialog shipment={printing} onClose={() => setPrinting(null)} />}
       {bulkOpen && (
@@ -2745,7 +2741,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
       onLogout={handleLogout}
       onChangePassword={me.username !== "admin" ? () => setChangingPw(true) : undefined}
     >
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
         {loadErr && (
           <div className="bg-red-50 border border-red-200 text-red-600 text-sm px-4 py-3 mb-6 flex items-center justify-between gap-4">
             <span>{loadErr}</span>
