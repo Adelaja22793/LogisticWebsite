@@ -8,6 +8,7 @@ body,
 }
 
 :root {
+  color-scheme: only light;
   --navy: #0B1929;
   --navy-mid: #122138;
   --navy-light: #1a2f4a;

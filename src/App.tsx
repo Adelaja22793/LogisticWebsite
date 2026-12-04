@@ -110,6 +110,15 @@ function NavBar({ activePage, onNav, clientSignedIn }: { activePage: NavPage; on
   const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
+    if (!mobileOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const close = () => { if (window.innerWidth >= 1024) setMobileOpen(false); };
+    window.addEventListener("resize", close);
+    return () => { document.body.style.overflow = prev; window.removeEventListener("resize", close); };
+  }, [mobileOpen]);
+
+  useEffect(() => {
     const h = () => setScrolled(window.scrollY > 40);
     window.addEventListener("scroll", h);
     return () => window.removeEventListener("scroll", h);
@@ -175,33 +184,47 @@ function NavBar({ activePage, onNav, clientSignedIn }: { activePage: NavPage; on
 
         {/* Mobile toggle */}
         <button
-          className="lg:hidden text-white p-2"
+          className={`lg:hidden flex items-center gap-2 h-11 pl-3 pr-3.5 rounded-md border transition-colors ${mobileOpen ? "border-[#C9A84C] bg-[#C9A84C] text-[#0B1929]" : "border-[#C9A84C]/70 text-[#C9A84C] hover:bg-[#C9A84C]/10"}`}
           onClick={() => setMobileOpen(!mobileOpen)}
+          aria-label={mobileOpen ? "Close menu" : "Open menu"}
+          aria-expanded={mobileOpen}
         >
-          <div className={`w-6 h-0.5 bg-white transition-all mb-1.5 ${mobileOpen ? "rotate-45 translate-y-2" : ""}`} />
-          <div className={`w-6 h-0.5 bg-white transition-all mb-1.5 ${mobileOpen ? "opacity-0" : ""}`} />
-          <div className={`w-6 h-0.5 bg-white transition-all ${mobileOpen ? "-rotate-45 -translate-y-2" : ""}`} />
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" aria-hidden="true">
+            {mobileOpen ? <path d="M6 6l12 12M18 6 6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}
+          </svg>
+          <span className="text-xs font-semibold tracking-widest uppercase">{mobileOpen ? "Close" : "Menu"}</span>
         </button>
       </div>
 
       {/* Mobile menu */}
       {mobileOpen && (
-        <div className="lg:hidden bg-[#0B1929] border-t border-white/10 px-6 py-4 flex flex-col gap-4">
-          <button
-            onClick={() => { onNav("portal"); setMobileOpen(false); }}
-            className={`text-sm font-medium text-left ${activePage === "portal" ? "text-[#C9A84C]" : "text-white"}`}
-          >
-            👤 {clientSignedIn ? "My Account" : "Client Login"}
-          </button>
-          {links.map((l) => (
-            <button
-              key={l.id}
-              onClick={() => { onNav(l.id); setMobileOpen(false); }}
-              className={`text-sm font-medium text-left ${activePage === l.id ? "text-[#C9A84C]" : "text-white/80"}`}
-            >
-              {l.label}
-            </button>
-          ))}
+        <div className="lg:hidden bg-[#0B1929] border-t border-white/10 overflow-y-auto max-h-[calc(100dvh-64px)] mt-3">
+          <div className="px-6 py-4 flex flex-col">
+            {links.map((l) => (
+              <button
+                key={l.id}
+                onClick={() => { onNav(l.id); setMobileOpen(false); }}
+                className={`flex items-center justify-between py-4 border-b border-white/10 text-base font-medium text-left ${activePage === l.id ? "text-[#C9A84C]" : "text-white"}`}
+              >
+                {l.label}
+                <span className={activePage === l.id ? "text-[#C9A84C]" : "text-white/30"} aria-hidden="true">›</span>
+              </button>
+            ))}
+            <div className="grid grid-cols-2 gap-3 mt-6">
+              <button
+                onClick={() => { onNav("portal"); setMobileOpen(false); }}
+                className="py-3.5 text-sm font-medium border border-white/40 text-white rounded-sm"
+              >
+                {clientSignedIn ? "My Account" : "Client Login"}
+              </button>
+              <button
+                onClick={() => { onNav("contact"); setMobileOpen(false); }}
+                className="btn-gold py-3.5 text-sm rounded-sm"
+              >
+                Get a Quote
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </nav>
@@ -380,19 +403,19 @@ function TrackingForm({ inline = false, initialRef = "" }: { inline?: boolean; i
   );
 }
 
-function ServicesSection() {
+function ServicesSection({ showHeading = true }: { showHeading?: boolean }) {
   const [active, setActive] = useState<number | null>(null);
 
   return (
-    <section id="services" className="py-24 bg-[#F5F0E8]">
+    <section id="services" className={`${showHeading ? "py-24" : "py-14 lg:py-20"} bg-[#F5F0E8]`}>
       <div className="max-w-7xl mx-auto px-6">
-        <div className="mb-16">
+        {showHeading && <div className="mb-16">
           <div className="divider" />
           <h2 className="serif text-4xl lg:text-5xl text-[#0B1929] mb-4">Our Services</h2>
           <p className="text-[#4a5568] max-w-xl">
             End-to-end freight solutions built around your cargo's unique needs — from origin to final delivery.
           </p>
-        </div>
+        </div>}
 
         <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
           {SERVICES.map((s, i) => (
@@ -1757,7 +1780,7 @@ function PageContent({ page, onModal, onNav }: { page: NavPage; onModal: (m: Mod
   );
 
   if (page === "services") return (
-    <div className="pt-24">
+    <div className="pt-24 bg-[#0B1929]">
       <div className="bg-[#0B1929] py-16 px-6">
         <div className="max-w-7xl mx-auto">
           <div className="divider" />
@@ -1765,7 +1788,7 @@ function PageContent({ page, onModal, onNav }: { page: NavPage; onModal: (m: Mod
           <p className="text-white/50">Comprehensive freight and forwarding solutions — air, sea, ground, and storage.</p>
         </div>
       </div>
-      <ServicesSection />
+      <ServicesSection showHeading={false} />
       <HowItWorksSection />
     </div>
   );
@@ -1777,7 +1800,7 @@ function PageContent({ page, onModal, onNav }: { page: NavPage; onModal: (m: Mod
   );
 
   if (page === "how") return (
-    <div className="pt-24">
+    <div className="pt-24 bg-[#0B1929]">
       <div className="bg-[#0B1929] py-16 px-6">
         <div className="max-w-7xl mx-auto">
           <div className="divider" />
@@ -1796,7 +1819,7 @@ function PageContent({ page, onModal, onNav }: { page: NavPage; onModal: (m: Mod
   );
 
   if (page === "contact") return (
-    <div className="pt-24">
+    <div className="pt-24 bg-[#0B1929]">
       <div className="bg-[#0B1929] py-16 px-6">
         <div className="max-w-7xl mx-auto">
           <div className="divider" />
