@@ -964,7 +964,7 @@ app.post(`${P}/chat`, async (c) => {
     const system = clientEmail
       ? CHAT_SYSTEM + `
 
-The customer is signed in to the client portal (${clientEmail}). Use list_my_shipments when they ask about "my shipments", payments or deliveries.`
+The customer is signed in to the client portal (${clientEmail.startsWith("tel:") ? `phone +${clientEmail.slice(4)}` : clientEmail}). Use list_my_shipments when they ask about "my shipments", payments or deliveries.`
       : CHAT_SYSTEM;
     for (let turn = 0; turn < 5; turn++) {
       const res = await fetch(CHAT_URL, {
@@ -1041,16 +1041,40 @@ async function verifyClientToken(token: string | undefined): Promise<string | nu
   }
 }
 
-async function clientShipments(email: string): Promise<Shipment[]> {
+/**
+ * A phone number as typed, turned into international digits (no +), the same way the
+ * website's WhatsApp buttons do: 0803 111 2222 → 2348031112222. "" when it can't be a real number.
+ */
+function waNumber(phone: string | undefined): string {
+  const raw = (phone || "").trim();
+  let d = raw.replace(/\D/g, "");
+  if (!d) return "";
+  if (!raw.startsWith("+")) {
+    if (d.startsWith("00")) d = d.slice(2);
+    else if (d.startsWith("0") && d.length === 11) d = "234" + d.slice(1);
+    else if (d.length === 10 && /^[789]/.test(d)) d = "234" + d;
+  }
+  return d.length >= 10 && d.length <= 15 ? d : "";
+}
+
+// A client is identified either by their email (email-code sign-in) or by "tel:<digits>"
+// (tracking number + phone sign-in). Both sign-ins see every shipment saved under that email/phone.
+const isPhoneId = (id: string) => id.startsWith("tel:");
+function matchesClient(id: string, email: string | undefined, phone: string | undefined): boolean {
+  if (isPhoneId(id)) return !!waNumber(phone) && waNumber(phone) === id.slice(4);
+  return !!email && email.trim().toLowerCase() === id;
+}
+
+async function clientShipments(id: string): Promise<Shipment[]> {
   const all: Shipment[] = await kv.getByPrefix("shipment:");
   return all
-    .filter((s) => (s.clientEmail || "").trim().toLowerCase() === email)
+    .filter((s) => matchesClient(id, s.clientEmail, s.clientPhone))
     .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
 }
 
-async function clientEnquiries(email: string): Promise<Enquiry[]> {
+async function clientEnquiries(id: string): Promise<Enquiry[]> {
   const all: Enquiry[] = await kv.getByPrefix("enquiry:");
-  return all.filter((e) => (e.email || "").trim().toLowerCase() === email).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return all.filter((e) => matchesClient(id, e.email, e.phone)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 /** What a client may see about their own shipment (no staff names or internal fields). */
@@ -1162,9 +1186,48 @@ app.post(`${P}/client/verify-code`, async (c) => {
   }
 });
 
-// Every /client/* route except the two sign-in routes needs a valid client token.
+// Sign in with a tracking number and the phone number saved on that shipment (no email needed).
+// Answers the same for a wrong reference or a wrong phone, and is rate limited per device and per
+// tracking number so numbers can't be guessed.
+const refLoginIpHits = new Map<string, number[]>();
+const refLoginFails = new Map<string, number[]>();
+
+app.post(`${P}/client/login-ref`, async (c) => {
+  const invalid = () => c.json({ error: "We couldn't match that tracking number and phone number. Please check both, or contact our office." }, 401);
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    const ref = str(b.ref, 40).toUpperCase().replace(/\s/g, "");
+    const phone = waNumber(str(b.phone, 50));
+    if (!ref) return c.json({ error: "Please enter your tracking number." }, 400);
+    if (!phone) return c.json({ error: "Please enter the phone number you gave us when booking." }, 400);
+
+    const ip = (c.req.header("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
+    const now = Date.now();
+    const span = 15 * 60 * 1000;
+    const ipHits = (refLoginIpHits.get(ip) ?? []).filter((t) => now - t < span);
+    ipHits.push(now);
+    refLoginIpHits.set(ip, ipHits);
+    const fails = (refLoginFails.get(ref) ?? []).filter((t) => now - t < span);
+    if (ipHits.length > 15 || fails.length >= 5) {
+      return c.json({ error: "Too many attempts. Please wait 15 minutes and try again." }, 429);
+    }
+
+    const s: Shipment | undefined = await kv.get(shipmentKey(ref));
+    if (!s || waNumber(s.clientPhone) !== phone) {
+      refLoginFails.set(ref, [...fails, now]);
+      return invalid();
+    }
+    refLoginFails.delete(ref);
+    return c.json(await issueClientToken(`tel:${phone}`));
+  } catch (e) {
+    console.log("POST /client/login-ref failed:", e);
+    return c.json({ error: "Something went wrong. Please try again." }, 500);
+  }
+});
+
+// Every /client/* route except the sign-in routes needs a valid client token.
 app.use(`${P}/client/*`, async (c, next) => {
-  if (c.req.path === `${P}/client/request-code` || c.req.path === `${P}/client/verify-code`) return next();
+  if ([`${P}/client/request-code`, `${P}/client/verify-code`, `${P}/client/login-ref`].includes(c.req.path)) return next();
   const email = await verifyClientToken(c.req.header("X-Client-Token"));
   if (!email) return c.json({ error: "Your session has expired. Please sign in again." }, 401);
   c.set("clientEmail", email);
@@ -1185,8 +1248,12 @@ app.get(`${P}/client/overview`, async (c) => {
       phone: latest?.clientPhone || latestEnq?.phone || "",
       address: "", city: "", country: "",
     };
+    const byPhone = isPhoneId(email);
     return c.json({
-      email,
+      // For a phone sign-in, show the email on their latest shipment (if any) and the phone they signed in with.
+      email: byPhone ? (shipments.find((s) => s.clientEmail)?.clientEmail || "").trim().toLowerCase() : email,
+      phone: byPhone ? `+${email.slice(4)}` : "",
+      signedInWith: byPhone ? "phone" : "email",
       profile: { ...fallback, ...(profile ?? {}) },
       shipments: shipments.map(clientShipmentView),
       enquiries: enquiries.map(clientEnquiryView),
@@ -1202,7 +1269,7 @@ app.get(`${P}/client/shipments/:ref/pod`, async (c) => {
   try {
     const email = c.get("clientEmail") as string;
     const s: Shipment | undefined = await kv.get(shipmentKey(c.req.param("ref")));
-    if (!s || (s.clientEmail || "").trim().toLowerCase() !== email) return c.json({ error: "Shipment not found" }, 404);
+    if (!s || !matchesClient(email, s.clientEmail, s.clientPhone)) return c.json({ error: "Shipment not found" }, 404);
     const images: PodImages = (await kv.get(podKey(s.ref))) ?? {};
     return c.json({ delivery: s.delivery ?? null, ...images });
   } catch (e) {

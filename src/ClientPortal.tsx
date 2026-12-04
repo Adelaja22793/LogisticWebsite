@@ -10,6 +10,7 @@ import {
   clientLogout,
   requestClientCode,
   verifyClientCode,
+  loginClientByRef,
   loadClientOverview,
   saveClientProfile,
   getPackages,
@@ -45,12 +46,94 @@ function PayBadge({ s }: { s: Shipment }) {
   return <span className="text-[11px] px-2 py-0.5 bg-amber-100 text-amber-800 font-medium">Unpaid</span>;
 }
 
+/** +2348031112222 → +234 803 111 2222 (other numbers are shown as they are). */
+const prettyPhone = (p?: string) => {
+  const d = (p || "").replace(/\D/g, "");
+  return /^234\d{10}$/.test(d) ? `+234 ${d.slice(3, 6)} ${d.slice(6, 9)} ${d.slice(9)}` : p || "";
+};
+
 const input = "w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white";
 const label = "text-xs text-[#4a5568] uppercase tracking-wide block mb-1";
 
-// ─── Sign in (email → 6-digit code) ───────────────────────────────────────────
+// ─── Sign in ──────────────────────────────────────────────────────────────────
+// For now customers sign in with a tracking number + the phone number on that shipment.
+// Set to true to bring back the email-code sign-in (needs a verified email domain in Resend).
+const EMAIL_LOGIN_ENABLED = false;
 
 function ClientLogin({ onSignedIn }: { onSignedIn: () => void }) {
+  const [method, setMethod] = useState<"phone" | "email">("phone");
+  return (
+    <div className="max-w-md mx-auto bg-white border border-[#d4cbbf] p-6 sm:p-8">
+      <div className="divider" />
+      <h1 className="serif text-3xl text-[#0B1929] mb-2">Client Login</h1>
+      <p className="text-[#4a5568] text-sm mb-6">
+        Track all your shipments, view invoices and pay online. No password needed.
+      </p>
+      {EMAIL_LOGIN_ENABLED && (
+        <div className="grid grid-cols-2 border border-[#d4cbbf] mb-5 text-sm">
+          {(["phone", "email"] as const).map((m) => (
+            <button key={m} type="button" onClick={() => setMethod(m)} className={`py-2 ${method === m ? "bg-[#0B1929] text-white" : "text-[#4a5568]"}`}>
+              {m === "phone" ? "Tracking number" : "Email code"}
+            </button>
+          ))}
+        </div>
+      )}
+      {EMAIL_LOGIN_ENABLED && method === "email" ? <EmailLogin onSignedIn={onSignedIn} /> : <PhoneLogin onSignedIn={onSignedIn} />}
+      <p className="text-[11px] text-[#4a5568] mt-6">
+        New to Hamsy-G? Your account is created automatically when you book a shipment with us.
+      </p>
+    </div>
+  );
+}
+
+function PhoneLogin({ onSignedIn }: { onSignedIn: () => void }) {
+  const contact = useSiteContact();
+  const [ref, setRef] = useState(() => {
+    try { return new URLSearchParams(window.location.search).get("track") || ""; } catch { return ""; }
+  });
+  const [phone, setPhone] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr("");
+    if (!waNumber(phone)) { setErr("Please enter a full phone number, e.g. 0803 111 2222."); return; }
+    setBusy(true);
+    try {
+      await loginClientByRef(ref, phone);
+      onSignedIn();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Something went wrong.");
+    } finally { setBusy(false); }
+  };
+
+  const office = contact.whatsapp || contact.phone;
+  return (
+    <form onSubmit={submit} className="space-y-4">
+      <div>
+        <label className={label} htmlFor="cl-ref">Tracking number</label>
+        <input id="cl-ref" required value={ref} onChange={(e) => setRef(e.target.value.toUpperCase())} className={`${input} mono uppercase`} placeholder="HGG-2026-XXXXXX" autoComplete="off" autoCapitalize="characters" spellCheck={false} />
+        <p className="text-[11px] text-[#4a5568] mt-1">On your waybill, receipt or WhatsApp message from us. Any one of your shipments will do.</p>
+      </div>
+      <div>
+        <label className={label} htmlFor="cl-phone">Phone number</label>
+        <input id="cl-phone" required type="tel" inputMode="tel" autoComplete="tel" value={phone} onChange={(e) => setPhone(e.target.value)} className={input} placeholder="0803 111 2222" />
+        <p className="text-[11px] text-[#4a5568] mt-1">The number you gave us when booking. With or without +234.</p>
+      </div>
+      {err && <p className="text-red-600 text-sm">{err}</p>}
+      <button type="submit" disabled={busy} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">
+        {busy ? "Checking…" : "Sign In"}
+      </button>
+      <p className="text-xs text-[#4a5568]">
+        You'll see every shipment booked with this phone number. Number changed or lost your tracking number?{" "}
+        {office ? <>Call or WhatsApp us on <span className="text-[#0B1929] font-medium whitespace-nowrap">{office}</span>.</> : "Contact our office."}
+      </p>
+    </form>
+  );
+}
+
+function EmailLogin({ onSignedIn }: { onSignedIn: () => void }) {
   const [step, setStep] = useState<"email" | "code">("email");
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -80,56 +163,43 @@ function ClientLogin({ onSignedIn }: { onSignedIn: () => void }) {
     } finally { setBusy(false); }
   };
 
-  return (
-    <div className="max-w-md mx-auto bg-white border border-[#d4cbbf] p-8">
-      <div className="divider" />
-      <h1 className="serif text-3xl text-[#0B1929] mb-2">Client Login</h1>
-      <p className="text-[#4a5568] text-sm mb-6">
-        Track all your shipments, view invoices and pay online. Sign in with the email address you used when booking with us — no password needed.
-      </p>
-
-      {step === "email" ? (
-        <form onSubmit={sendCode} className="space-y-4">
-          <div>
-            <label className={label}>Email address</label>
-            <input required type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className={input} placeholder="you@example.com" />
-          </div>
-          {err && <p className="text-red-600 text-sm">{err}</p>}
-          <button type="submit" disabled={busy} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">
-            {busy ? "Sending…" : "Email me a sign-in code"}
-          </button>
-        </form>
-      ) : (
-        <form onSubmit={verify} className="space-y-4">
-          {info && <div className="bg-[#F5F0E8] border border-[#d4cbbf] text-sm text-[#0B1929] px-4 py-3">{info}</div>}
-          <div>
-            <label className={label}>6-digit code</label>
-            <input
-              required
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              maxLength={6}
-              value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-              className={`${input} mono text-2xl tracking-[0.5em] text-center`}
-              placeholder="••••••"
-              aria-label="Sign-in code"
-            />
-          </div>
-          {err && <p className="text-red-600 text-sm">{err}</p>}
-          <button type="submit" disabled={busy || code.length !== 6} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">
-            {busy ? "Checking…" : "Sign In"}
-          </button>
-          <div className="flex justify-between text-xs">
-            <button type="button" onClick={() => { setStep("email"); setCode(""); setErr(""); }} className="text-[#4a5568] hover:underline">← Use a different email</button>
-            <button type="button" onClick={() => sendCode()} disabled={busy} className="text-[#C9A84C] hover:underline">Resend code</button>
-          </div>
-        </form>
-      )}
-      <p className="text-[11px] text-[#4a5568] mt-6">
-        New to Hamsy-G? Your account is created automatically when you send an enquiry or book a shipment with us.
-      </p>
-    </div>
+  return step === "email" ? (
+    <form onSubmit={sendCode} className="space-y-4">
+      <div>
+        <label className={label}>Email address</label>
+        <input required type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className={input} placeholder="you@example.com" />
+      </div>
+      {err && <p className="text-red-600 text-sm">{err}</p>}
+      <button type="submit" disabled={busy} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">
+        {busy ? "Sending…" : "Email me a sign-in code"}
+      </button>
+    </form>
+  ) : (
+    <form onSubmit={verify} className="space-y-4">
+      {info && <div className="bg-[#F5F0E8] border border-[#d4cbbf] text-sm text-[#0B1929] px-4 py-3">{info}</div>}
+      <div>
+        <label className={label}>6-digit code</label>
+        <input
+          required
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          maxLength={6}
+          value={code}
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+          className={`${input} mono text-2xl tracking-[0.5em] text-center`}
+          placeholder="••••••"
+          aria-label="Sign-in code"
+        />
+      </div>
+      {err && <p className="text-red-600 text-sm">{err}</p>}
+      <button type="submit" disabled={busy || code.length !== 6} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">
+        {busy ? "Checking…" : "Sign In"}
+      </button>
+      <div className="flex justify-between text-xs">
+        <button type="button" onClick={() => { setStep("email"); setCode(""); setErr(""); }} className="text-[#4a5568] hover:underline">← Use a different email</button>
+        <button type="button" onClick={() => sendCode()} disabled={busy} className="text-[#C9A84C] hover:underline">Resend code</button>
+      </div>
+    </form>
   );
 }
 
@@ -280,7 +350,15 @@ export default function ClientPortal({
   const unpaid = shipments.filter((s) => hasPrice(s) && !isPaid(s));
   const totalDue = unpaid.reduce((n, s) => n + amountDue(s), 0);
   const firstName = (profile.name || "").split(" ")[0];
-  const prefill = { name: profile.name, email, phone: profile.phone };
+  const phoneShown = prettyPhone(data.phone || profile.phone);
+  const prefill = { name: profile.name, email, phone: phoneShown };
+  // Online payment and invoices use the email saved on that shipment (Paystack needs one).
+  const shipEmail = (s: Shipment) => (s.clientEmail || "").trim() || email;
+  const pay = (s: Shipment) => {
+    if (!shipEmail(s)) { setErr(`To pay ${s.ref} online, our team needs an email address on the shipment. Please contact our office, or pay by transfer or cash.`); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+    onPay(s, shipEmail(s));
+  };
+  const invoice = (s: Shipment) => onInvoice(s, shipEmail(s));
 
   const signOut = () => { clientLogout(); setSignedIn(false); setData(null); setTab("dashboard"); };
   const openShipment = (ref: string) => { setTab("shipments"); setOpenRef(ref); };
@@ -310,7 +388,7 @@ export default function ClientPortal({
         <div>
           <div className="divider" />
           <h1 className="serif text-3xl lg:text-4xl text-[#0B1929]">{firstName ? `Welcome, ${firstName}` : "Your Account"}</h1>
-          <p className="text-[#4a5568] text-sm mt-1">{email}</p>
+          <p className="text-[#4a5568] text-sm mt-1">{data.signedInWith === "phone" ? phoneShown : email}</p>
         </div>
         <div className="flex gap-2">
           <button onClick={() => onEnquiry(prefill)} className="btn-gold px-4 py-2.5 text-sm rounded-sm">+ New Enquiry</button>
@@ -384,7 +462,7 @@ export default function ClientPortal({
                   <PayBadge s={s} />
                   <span className="text-[#C9A84C] text-xs">{open ? "▲" : "▼"}</span>
                 </button>
-                {open && <ShipmentDetail s={s} onPay={() => onPay(s, email)} onInvoice={() => onInvoice(s, email)} />}
+                {open && <ShipmentDetail s={s} onPay={() => pay(s)} onInvoice={() => invoice(s)} />}
               </div>
             );
           })}
@@ -418,8 +496,8 @@ export default function ClientPortal({
                       {isPaid(s) && <div className="text-[11px] text-[#4a5568] mt-1">{fmtDate(s.payment!.paidAt)}{s.payment!.method === "paystack" && s.payment!.channel ? ` · ${s.payment!.channel.replace(/_/g, " ")}` : ""}</div>}
                     </td>
                     <td className="py-3 text-right whitespace-nowrap">
-                      <button onClick={() => onInvoice(s, email)} className="text-xs px-3 py-1.5 border border-[#0B1929] text-[#0B1929] mr-2">{isPaid(s) ? "Receipt" : "Invoice"}</button>
-                      {!isPaid(s) && <button onClick={() => onPay(s, email)} className="text-xs px-3 py-1.5 btn-gold">Pay</button>}
+                      <button onClick={() => invoice(s)} className="text-xs px-3 py-1.5 border border-[#0B1929] text-[#0B1929] mr-2">{isPaid(s) ? "Receipt" : "Invoice"}</button>
+                      {!isPaid(s) && <button onClick={() => pay(s)} className="text-xs px-3 py-1.5 btn-gold">Pay</button>}
                     </td>
                   </tr>
                 ))}
@@ -507,7 +585,9 @@ function ProfileForm({ data, onSaved }: { data: ClientOverview; onSaved: () => v
         <div><label className={label}>Full name</label><input value={p.name} onChange={(e) => setP({ ...p, name: e.target.value })} className={input} /></div>
         <div><label className={label}>Phone</label><input value={p.phone} onChange={(e) => setP({ ...p, phone: e.target.value })} className={input} placeholder="+234 ..." /></div>
       </div>
-      <div><label className={label}>Email</label><input value={data.email} disabled className={`${input} bg-[#F5F0E8] text-[#4a5568]`} /></div>
+      {data.signedInWith === "phone"
+        ? <div><label className={label}>Signed in with</label><input value={prettyPhone(data.phone)} disabled className={`${input} bg-[#F5F0E8] text-[#4a5568]`} /></div>
+        : <div><label className={label}>Email</label><input value={data.email} disabled className={`${input} bg-[#F5F0E8] text-[#4a5568]`} /></div>}
       <div><label className={label}>Default pickup / delivery address</label><input value={p.address} onChange={(e) => setP({ ...p, address: e.target.value })} className={input} placeholder="Street and house number" /></div>
       <div className="grid md:grid-cols-2 gap-4">
         <div><label className={label}>City</label><input value={p.city} onChange={(e) => setP({ ...p, city: e.target.value })} className={input} /></div>
@@ -516,7 +596,7 @@ function ProfileForm({ data, onSaved }: { data: ClientOverview; onSaved: () => v
       {msg && <p className="text-green-700 text-sm">{msg}</p>}
       {err && <p className="text-red-600 text-sm">{err}</p>}
       <button type="submit" disabled={busy} className="btn-gold px-6 py-2.5 text-sm rounded-sm disabled:opacity-60">{busy ? "Saving…" : "Save Profile"}</button>
-      <p className="text-[11px] text-[#4a5568]">To change the email on a shipment, please contact our office.</p>
+      <p className="text-[11px] text-[#4a5568]">To change the phone number or email on a shipment, please contact our office.</p>
     </form>
   );
 }

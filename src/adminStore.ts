@@ -529,7 +529,7 @@ export type ClientEnquiry = {
   id: string; type: string; name: string; email: string; phone: string;
   details: Record<string, string>; packageList?: ShipmentPackage[]; createdAt: string; status: "new" | "handled";
 };
-export type ClientOverview = { email: string; profile: ClientProfile; shipments: Shipment[]; enquiries: ClientEnquiry[] };
+export type ClientOverview = { email: string; phone?: string; signedInWith?: "email" | "phone"; profile: ClientProfile; shipments: Shipment[]; enquiries: ClientEnquiry[] };
 
 export async function loadClientPod(ref: string): Promise<PodImages & { delivery: ShipmentDelivery | null }> {
   return request(`/client/shipments/${encodeURIComponent(ref)}/pod`, {}, false, true);
@@ -542,6 +542,13 @@ export async function loadClientOverview(): Promise<ClientOverview> {
 export async function saveClientProfile(p: Omit<ClientProfile, "updatedAt">): Promise<ClientProfile> {
   return (await request<{ profile: ClientProfile }>("/client/profile", { method: "PUT", body: JSON.stringify(p) }, false, true)).profile;
 }
+/** Sign in with a tracking number and the phone number saved on that shipment (no email needed). */
+export async function loginClientByRef(ref: string, phone: string): Promise<ClientSession> {
+  const s = await request<ClientSession>("/client/login-ref", { method: "POST", body: JSON.stringify({ ref: ref.trim(), phone: phone.trim() }) });
+  try { localStorage.setItem(CLIENT_KEY, JSON.stringify(s)); } catch { /* session lasts until reload */ }
+  return s;
+}
+
 // ─── Website contact details ─────────────────────────────────────────────────
 
 export async function saveSiteContact(contact: import("./siteContact").SiteContact): Promise<import("./siteContact").SiteContact> {
