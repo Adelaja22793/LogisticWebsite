@@ -135,7 +135,7 @@ ${box("Receiver", line("Name", receiver.name) + line("Phone", receiver.phone) + 
 </div>
 
 <div class="grid mt">
-${box("Shipment", line("Service", s.service) + line("Booked", day(s.createdAt)) + line("Estimated arrival", s.eta) + line("Status", s.status))}
+${box("Shipment", line("Service", s.service) + line("Delivery option", s.receiveBy === "door" ? "Doorstep delivery" : s.receiveBy === "pickup" ? "Office pick-up" : "") + line("Extra services", (s.addOns ?? []).map((a) => (a === "packaging" ? "Packaging" : "Warehousing")).join(", ") || "None") + line("Booked", day(s.createdAt)) + line("Estimated arrival", s.eta) + line("Status", s.status))}
 ${box("Weight", line("Pieces", String(t.pieces)) + line("Actual weight", kg(t.actualKg)) + line("Volumetric", kg(t.volKg)) + line("Chargeable", kg(t.chargeableKg)))}
 </div>
 
@@ -180,6 +180,7 @@ function labelPages(s: Shipment, receiver: Receiver): string {
 
   const label = (p: { label: string; weight: number }, i: number) => `<div class="label">
   <div class="top"><div class="co">HAMSY-G GLOBAL LOGISTICS</div><div class="svc">${s.service === "Sea Freight" ? "SEA" : "AIR"}</div></div>
+  ${s.receiveBy ? `<div class="recv">${s.receiveBy === "door" ? "DOORSTEP DELIVERY" : "OFFICE PICK-UP"}</div>` : ""}
   <div class="row two">
     <div><div class="h">From</div><div class="b">${short(s.clientName)}</div><div>${short(s.origin)}</div><div>${short(s.clientPhone)}</div></div>
     <div><div class="h">Piece</div><div class="big">${i + 1}<small> of ${total}</small></div></div>
@@ -212,6 +213,7 @@ body{margin:0;font-family:Arial,Helvetica,sans-serif;color:#000;background:#e5e7
 .top{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #000;padding-bottom:2mm}
 .co{font-weight:bold;font-size:12px;letter-spacing:1px}
 .svc{background:#000;color:#fff;font-weight:bold;font-size:18px;padding:1mm 3mm}
+.recv{border:2px solid #000;text-align:center;font-weight:bold;font-size:13px;letter-spacing:2px;padding:1mm;margin-top:2mm}
 .row{border-bottom:1px solid #000;padding:2mm 0;font-size:11px;line-height:1.3}
 .two{display:grid;grid-template-columns:1fr 30mm;gap:3mm;align-items:start}
 .h{font-size:8px;text-transform:uppercase;letter-spacing:1px;color:#444}

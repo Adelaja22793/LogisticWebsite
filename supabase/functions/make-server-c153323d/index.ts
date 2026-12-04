@@ -96,12 +96,24 @@ type Shipment = {
   costs?: ShipmentCost[];
   /** Optional batch / container / airway bill number, used to find and update shipments together. */
   batch?: string;
+  /** How the customer receives the cargo at the destination. */
+  receiveBy?: ReceiveBy;
+  /** Extra services booked with this shipment. */
+  addOns?: AddOn[];
   createdBy?: string;
   updatedBy?: string;
   updatedAt?: string;
 };
 
 type ShipmentCost = { label: string; amount: number };
+
+type ReceiveBy = "door" | "pickup";
+type AddOn = "packaging" | "warehousing";
+const RECEIVE_LABEL: Record<ReceiveBy, string> = { door: "Doorstep delivery", pickup: "Office pick-up" };
+const ADDON_LABEL: Record<AddOn, string> = { packaging: "Cargo packaging", warehousing: "Cargo warehousing" };
+const asReceiveBy = (v: unknown): ReceiveBy | undefined => (v === "door" || v === "pickup" ? v : undefined);
+const asAddOns = (v: unknown): AddOn[] =>
+  Array.isArray(v) ? [...new Set(v.filter((x): x is AddOn => x === "packaging" || x === "warehousing"))] : [];
 
 function sanitizeCosts(v: unknown): ShipmentCost[] {
   if (!Array.isArray(v)) return [];
@@ -276,6 +288,7 @@ function publicView(s: Shipment) {
     eta: s.eta,
     steps: s.steps,
     ...(s.delivery && { delivery: { receivedBy: s.delivery.receivedBy, deliveredAt: s.delivery.deliveredAt } }),
+    ...(s.receiveBy && { receiveBy: s.receiveBy }),
   };
 }
 
@@ -475,6 +488,7 @@ const ENQUIRY_FIELDS: Record<EnquiryType, Record<string, string>> = {
     service: "Service", origin: "Origin", destination: "Destination", shipDate: "Preferred shipping date",
     packages: "Packages", totals: "Totals",
     chargeableWeight: "Chargeable weight", estimate: "Website estimate", cargo: "Cargo description", notes: "Additional notes",
+    receiveBy: "Delivery option", addOns: "Extra services",
   },
   quote: { service: "Service", route: "Route", weight: "Weight (kg)", cargo: "Cargo description" },
 };
@@ -1469,6 +1483,7 @@ async function sendShipmentUpdateEmail(
     ["Estimated arrival", s.eta || "—"],
     ["Route", `${s.origin || "—"} → ${s.destination || "—"}`],
     ["Service", s.service],
+    ...(s.receiveBy ? [["Delivery option", RECEIVE_LABEL[s.receiveBy]] as [string, string]] : []),
     ...(s.delivery?.receivedBy ? [["Received by", s.delivery.receivedBy] as [string, string]] : []),
   ];
   const html = `<div style="font-family:Arial,sans-serif;max-width:600px">
@@ -1538,6 +1553,8 @@ app.post(`${P}/admin/shipments`, async (c) => {
       ...(packages.length > 0 && { packages }),
       cargoDesc: str(b.cargoDesc, 2000),
       ...(str(b.batch, 60) && { batch: str(b.batch, 60) }),
+      ...(asReceiveBy(b.receiveBy) && { receiveBy: asReceiveBy(b.receiveBy) }),
+      ...(asAddOns(b.addOns).length > 0 && { addOns: asAddOns(b.addOns) }),
       status: "Shipment Received",
       location: str(b.location, 200) || origin,
       eta: str(b.eta, 40),
@@ -1552,6 +1569,8 @@ app.post(`${P}/admin/shipments`, async (c) => {
     await logBy(c, "shipment", ref, "Registered shipment", [
       `Client: ${shipment.clientName}`, `Route: ${shipment.origin} → ${shipment.destination}`,
       `Service: ${shipment.service}`, `Price: ${fmtNaira(shipment.estimatedPrice)}`,
+      ...(shipment.receiveBy ? [`Delivery option: ${RECEIVE_LABEL[shipment.receiveBy]}`] : []),
+      ...(shipment.addOns?.length ? [`Extra services: ${shipment.addOns.map((a) => ADDON_LABEL[a]).join(", ")}`] : []),
       ...(notified?.ok ? ["Customer emailed"] : []),
     ]);
     return c.json({ shipment: staffView(c, shipment), notified }, 201);
@@ -1573,6 +1592,8 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
       ...(b.location !== undefined && { location: str(b.location, 200) }),
       ...(b.eta !== undefined && { eta: str(b.eta, 40) }),
       ...(b.batch !== undefined && { batch: str(b.batch, 60) }),
+      ...((b.receiveBy === null || asReceiveBy(b.receiveBy)) && { receiveBy: asReceiveBy(b.receiveBy) }),
+      ...(b.addOns !== undefined && { addOns: asAddOns(b.addOns) }),
       ...(b.steps !== undefined && { steps: sanitizeSteps(b.steps) }),
       updatedBy: who(c),
       updatedAt: new Date().toISOString(),
@@ -1624,6 +1645,12 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
     if (updated.status !== existing.status) details.push(changeLine("Status", existing.status, updated.status));
     if (updated.location !== existing.location) details.push(changeLine("Location", existing.location, updated.location));
     if (updated.eta !== existing.eta) details.push(changeLine("ETA", existing.eta, updated.eta));
+    if ((updated.receiveBy || "") !== (existing.receiveBy || "")) {
+      details.push(changeLine("Delivery option", existing.receiveBy ? RECEIVE_LABEL[existing.receiveBy] : "", updated.receiveBy ? RECEIVE_LABEL[updated.receiveBy] : ""));
+    }
+    if ((updated.addOns ?? []).join() !== (existing.addOns ?? []).join()) {
+      details.push(changeLine("Extra services", (existing.addOns ?? []).map((a) => ADDON_LABEL[a]).join(", "), (updated.addOns ?? []).map((a) => ADDON_LABEL[a]).join(", ")));
+    }
     if ((updated.batch || "") !== (existing.batch || "")) details.push(changeLine("Batch / container", existing.batch || "", updated.batch || ""));
     if (b.bulk === true && details.length) details.push("Part of a bulk update");
     if (b.steps !== undefined) {

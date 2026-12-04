@@ -14,6 +14,11 @@ import {
   shipmentRevenue,
   shipmentCost,
   hasCosts,
+  type ReceiveBy,
+  type AddOn,
+  RECEIVE_LABEL,
+  ADDON_LABEL,
+  ADDONS,
   type ActivityEntry,
   loadShipmentHistory,
   loadActivity,
@@ -181,6 +186,71 @@ function Login({ onLogin }: { onLogin: () => void }) {
 
 // ─── New Shipment Form ────────────────────────────────────────────────────────
 
+// ─── Delivery option & extra services ────────────────────────────────────────
+
+function ServiceOptions({ receiveBy, addOns, onChange }: {
+  receiveBy: ReceiveBy | undefined; addOns: AddOn[];
+  onChange: (v: { receiveBy: ReceiveBy | undefined; addOns: AddOn[] }) => void;
+}) {
+  return (
+    <div className="grid md:grid-cols-2 gap-4">
+      <div>
+        <div className="text-xs text-[#4a5568] uppercase tracking-wide mb-2">Delivery option at destination</div>
+        <div className="flex flex-wrap gap-2">
+          {([["door", "🏠 Doorstep delivery"], ["pickup", "🏢 Office pick-up"], [undefined, "Not decided"]] as [ReceiveBy | undefined, string][]).map(([v, label]) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => onChange({ receiveBy: v, addOns })}
+              aria-pressed={receiveBy === v}
+              className={`px-3 py-2 text-sm border rounded-sm ${receiveBy === v ? "bg-[#0B1929] text-white border-[#0B1929]" : "border-[#d4cbbf] text-[#0B1929] bg-white hover:border-[#C9A84C]"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div>
+        <div className="text-xs text-[#4a5568] uppercase tracking-wide mb-2">Extra services</div>
+        <div className="flex flex-wrap gap-4 pt-2">
+          {ADDONS.map((a) => (
+            <label key={a} className="flex items-center gap-2 text-sm text-[#0B1929] cursor-pointer">
+              <input
+                type="checkbox"
+                className="w-4 h-4 accent-[#C9A84C]"
+                checked={addOns.includes(a)}
+                onChange={(e) => onChange({ receiveBy, addOns: e.target.checked ? [...addOns, a] : addOns.filter((x) => x !== a) })}
+              />
+              {a === "packaging" ? "📦" : "🏭"} {ADDON_LABEL[a]}
+            </label>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Small tags for the shipment list. */
+function ServiceTags({ s }: { s: Shipment }) {
+  if (!s.receiveBy && !s.addOns?.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1 mt-1">
+      {s.receiveBy && <span className="text-[10px] px-1.5 py-0.5 bg-[#0B1929] text-white whitespace-nowrap">{s.receiveBy === "door" ? "🏠 Door" : "🏢 Pick-up"}</span>}
+      {s.addOns?.map((a) => <span key={a} className="text-[10px] px-1.5 py-0.5 bg-[#F5F0E8] border border-[#d4cbbf] whitespace-nowrap">{a === "packaging" ? "📦 Packaging" : "🏭 Warehousing"}</span>)}
+    </div>
+  );
+}
+
+/** Reads the enquiry's "Delivery option" / "Extra services" text back into values. */
+function servicesFromEnquiry(e: SavedEnquiry): { receiveBy?: ReceiveBy; addOns: AddOn[] } {
+  const r = (e.details.receiveBy || "").toLowerCase();
+  const x = (e.details.addOns || "").toLowerCase();
+  return {
+    receiveBy: r.includes("pick") ? "pickup" : r.includes("door") ? "door" : undefined,
+    addOns: ADDONS.filter((a) => x.includes(a)),
+  };
+}
+
 /** Fills the Register Shipment form from a website enquiry. */
 function formFromEnquiry(e: SavedEnquiry) {
   const from = parsePlace(e.details.origin);
@@ -192,6 +262,7 @@ function formFromEnquiry(e: SavedEnquiry) {
     ...(to && { destinationCountry: to.countryCode, destinationCity: to.city }),
     service: (e.details.service === "Sea Freight" ? "Sea Freight" : "Air Freight") as Shipment["service"],
     cargoDesc: notes,
+    ...servicesFromEnquiry(e),
   };
 }
 
@@ -233,6 +304,8 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
     eta: "",      // formatted display string
     location: "HGG Warehouse, Lagos",
     batch: "",
+    receiveBy: undefined as ReceiveBy | undefined,
+    addOns: [] as AddOn[],
     estimatedPrice: 0,
     rateId: "",
   };
@@ -271,6 +344,8 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
       packages,
       cargoDesc: form.cargoDesc,
       ...(form.batch.trim() && { batch: form.batch.trim() }),
+      ...(form.receiveBy && { receiveBy: form.receiveBy }),
+      ...(form.addOns.length > 0 && { addOns: form.addOns }),
       eta: form.eta,
       location: form.location,
       estimatedPrice: pricing.total,
@@ -514,6 +589,9 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
             placeholder="Contents, packaging type, hazardous material declarations..."
           />
         </div>
+        <div className="mb-4 border border-[#d4cbbf] bg-[#faf7f1] p-4">
+          <ServiceOptions receiveBy={form.receiveBy} addOns={form.addOns} onChange={(v) => setForm({ ...form, ...v })} />
+        </div>
         <div className="mb-4">
           <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Batch / Container No. (optional)</label>
           <input value={form.batch} onChange={(e) => setForm({ ...form, batch: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="e.g. MSKU-4471 or airway bill 125-1234 5675" />
@@ -619,6 +697,8 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
   const [location, setLocation] = useState(shipment.location);
   const [eta, setEta] = useState(shipment.eta);
   const [batch, setBatch] = useState(shipment.batch ?? "");
+  const [svc, setSvc] = useState<{ receiveBy: ReceiveBy | undefined; addOns: AddOn[] }>({ receiveBy: shipment.receiveBy, addOns: shipment.addOns ?? [] });
+  const svcChanged = svc.receiveBy !== shipment.receiveBy || [...svc.addOns].sort().join() !== [...(shipment.addOns ?? [])].sort().join();
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState("");
@@ -685,7 +765,7 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
         : showPod && podTouched ? { receivedBy, note: podNote, photo, signature } : undefined;
       const { notified: mail } = await updateShipment(
         shipment.ref,
-        { steps, status, location, eta, ...(batch.trim() !== (shipment.batch ?? "") && { batch: batch.trim() }), ...(delivery !== undefined && { delivery }), ...(isOwner && costsChanged && { costs: cleanCosts(costRows) }) },
+        { steps, status, location, eta, ...(batch.trim() !== (shipment.batch ?? "") && { batch: batch.trim() }), ...(svcChanged && { receiveBy: svc.receiveBy ?? null, addOns: svc.addOns }), ...(delivery !== undefined && { delivery }), ...(isOwner && costsChanged && { costs: cleanCosts(costRows) }) },
         notifyClient
       );
       setNotified(mail);
@@ -758,6 +838,10 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">ETA</label>
             <input value={eta} onChange={(e) => setEta(e.target.value)} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="e.g. 15 Sep 2026" />
+          </div>
+
+          <div className="border border-[#d4cbbf] bg-[#faf7f1] p-4">
+            <ServiceOptions receiveBy={svc.receiveBy} addOns={svc.addOns} onChange={setSvc} />
           </div>
 
           <div>
@@ -1321,7 +1405,7 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
                   <td className="py-3 pr-3 text-[#4a5568] text-xs">
                     <div>{s.origin}</div><div>→ {s.destination}</div>
                   </td>
-                  <td className="py-3 pr-3 text-[#4a5568] text-xs">{s.service}</td>
+                  <td className="py-3 pr-3 text-[#4a5568] text-xs">{s.service}<ServiceTags s={s} /></td>
                   <td className="py-3 pr-3 mono text-[#0B1929] text-xs">
                     {(() => {
                       const pk = getPackages(s);
@@ -1824,13 +1908,14 @@ function ReportsView({ shipments, preparedBy, showProfit = false }: { shipments:
 
   const download = () => {
     const csv = toCsv([
-      ["Reference", "Date", "Client", "Email", "Phone", "Origin", "Destination", "Service", "Weight (kg)", "Quantity", "Status", "Estimated price (NGN)", "Payment", "Amount paid (NGN)", "Paid on", "Payment method",
+      ["Reference", "Date", "Client", "Email", "Phone", "Origin", "Destination", "Service", "Weight (kg)", "Quantity", "Status", "Estimated price (NGN)", "Payment", "Amount paid (NGN)", "Paid on", "Payment method", "Delivery option", "Extra services",
         ...(showProfit ? ["Revenue (NGN)", "Costs (NGN)", "Profit (NGN)", "Cost details"] : [])],
       ...rows.map((s) => [
         s.ref, (s.createdAt || "").slice(0, 10), s.clientName, s.clientEmail, s.clientPhone, s.origin, s.destination, s.service,
         s.weight, s.quantity, s.status, Math.round(s.estimatedPrice || 0),
         s.payment?.status === "paid" ? "Paid" : "Unpaid", s.payment ? Math.round(s.payment.amount) : "",
         s.payment?.paidAt ? s.payment.paidAt.slice(0, 10) : "", s.payment?.method ?? "",
+        s.receiveBy ? RECEIVE_LABEL[s.receiveBy] : "", (s.addOns ?? []).map((a) => ADDON_LABEL[a]).join("; "),
         ...(showProfit
           ? hasCosts(s)
             ? [Math.round(shipmentRevenue(s)), shipmentCost(s), Math.round(shipmentRevenue(s) - shipmentCost(s)), (s.costs ?? []).map((c) => `${c.label}: ${c.amount}`).join("; ")]

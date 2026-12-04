@@ -162,6 +162,8 @@ function ShipmentDetail({ s, onPay, onInvoice }: { s: Shipment; onPay: () => voi
         {[
           ["Route", `${s.origin} → ${s.destination}`],
           ["Service", s.service],
+          ...(s.receiveBy ? [["Delivery option", s.receiveBy === "door" ? "Doorstep delivery" : "Office pick-up"]] : []),
+          ...(s.addOns?.length ? [["Extra services", s.addOns.map((a) => (a === "packaging" ? "Packaging" : "Warehousing")).join(", ")]] : []),
           ["Current location", s.location || "—"],
           ["ETA", s.eta || "—"],
         ].map(([l, v]) => (

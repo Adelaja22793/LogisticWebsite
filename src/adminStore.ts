@@ -39,7 +39,17 @@ export type Shipment = {
   costs?: ShipmentCost[];
   /** Optional batch / container / airway bill number. */
   batch?: string;
+  /** How the customer receives the cargo at the destination. */
+  receiveBy?: ReceiveBy;
+  /** Extra services booked with this shipment. */
+  addOns?: AddOn[];
 };
+
+export type ReceiveBy = "door" | "pickup";
+export type AddOn = "packaging" | "warehousing";
+export const RECEIVE_LABEL: Record<ReceiveBy, string> = { door: "Doorstep delivery", pickup: "Office pick-up" };
+export const ADDON_LABEL: Record<AddOn, string> = { packaging: "Cargo packaging", warehousing: "Cargo warehousing" };
+export const ADDONS: AddOn[] = ["packaging", "warehousing"];
 
 export type ShipmentCost = { label: string; amount: number };
 
@@ -143,7 +153,7 @@ export type StaffAccount = StaffUser & {
 export type TrackedShipment = Pick<
   Shipment,
   "ref" | "origin" | "destination" | "service" | "status" | "location" | "eta" | "steps"
-> & { delivery?: Pick<ShipmentDelivery, "receivedBy" | "deliveredAt"> };
+> & { delivery?: Pick<ShipmentDelivery, "receivedBy" | "deliveredAt">; receiveBy?: ReceiveBy };
 
 export type NewShipmentInput = Omit<Shipment, "ref" | "createdAt" | "steps" | "status">;
 
@@ -311,7 +321,11 @@ export async function createShipment(
 
 export async function updateShipment(
   ref: string,
-  updates: Partial<Pick<Shipment, "steps" | "status" | "location" | "eta" | "costs" | "batch">> & { delivery?: DeliveryInput | null; bulk?: boolean },
+  updates: Partial<Pick<Shipment, "steps" | "status" | "location" | "eta" | "costs" | "batch" | "addOns">> & {
+    delivery?: DeliveryInput | null; bulk?: boolean;
+    /** null clears it. */
+    receiveBy?: ReceiveBy | null;
+  },
   notifyClient = true
 ): Promise<{ shipment: Shipment; notified: NotifyResult }> {
   const r = await request<{ shipment: Shipment; notified?: NotifyResult }>(

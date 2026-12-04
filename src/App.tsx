@@ -350,6 +350,11 @@ function TrackingForm({ inline = false, initialRef = "" }: { inline?: boolean; i
           <div className={`text-xs mb-4 ${inline ? "text-white/50" : "text-[#4a5568]"}`}>
             Current location: <span className={inline ? "text-white" : "text-[#0B1929] font-medium"}>{result.location}</span>
           </div>
+          {result.receiveBy && (
+            <div className={`text-xs mb-4 -mt-2 ${inline ? "text-white/50" : "text-[#4a5568]"}`}>
+              Delivery option: <span className={inline ? "text-white" : "text-[#0B1929] font-medium"}>{result.receiveBy === "door" ? "Doorstep delivery" : "Office pick-up"}</span>
+            </div>
+          )}
           {result.delivery && (
             <div className={`text-xs mb-4 px-3 py-2 border ${inline ? "border-[#C9A84C]/40 text-white/80" : "border-green-200 bg-green-50 text-green-800"}`}>
               ✓ Delivered{result.delivery.receivedBy ? <> · received by <strong>{result.delivery.receivedBy}</strong></> : null}
@@ -826,6 +831,8 @@ function EnquiryModal({ onClose, prefill }: { onClose: () => void; prefill?: { n
     service: "Air Freight" as "Air Freight" | "Sea Freight",
     shipDateRaw: "",
     cargo: "", notes: "",
+    receiveBy: "" as "" | "door" | "pickup",
+    packaging: false, warehousing: false,
   });
   const [packages, setPackages] = useState<PackageRow[]>([newPackage(1)]);
   const { send, sending, error, honeypot } = useEnquirySubmit("enquiry");
@@ -886,6 +893,8 @@ function EnquiryModal({ onClose, prefill }: { onClose: () => void; prefill?: { n
       estimate: hasEstimate ? `${naira(total)} (${rate!.route}, ₦${perKg.toLocaleString("en-NG")}/kg incl. 7.5% VAT)` : "",
       cargo: form.cargo,
       notes: form.notes,
+      receiveBy: form.receiveBy === "door" ? "Doorstep delivery" : form.receiveBy === "pickup" ? "Office pick-up" : "",
+      addOns: [form.packaging && "Cargo packaging", form.warehousing && "Cargo warehousing"].filter(Boolean).join(", "),
       // Structured copy for the staff Enquiries tab
       packageList: pkgCalc.map((p) => ({ label: p.label.trim(), weight: p.weightNum, quantity: p.qty, dimensions: { l: p.l, w: p.w, h: p.h } })),
     });
@@ -1038,9 +1047,39 @@ function EnquiryModal({ onClose, prefill }: { onClose: () => void; prefill?: { n
             <label className={label}>Cargo Description *</label>
             <textarea required rows={3} value={form.cargo} onChange={(e) => set({ cargo: e.target.value })} className={`${input} resize-none`} placeholder="Contents, packaging type, any fragile or hazardous items..." />
           </div>
+          <div className="mb-3">
+            <label className={label}>How would you like to receive it?</label>
+            <div className="grid sm:grid-cols-2 gap-2">
+              {([["door", "🏠 Doorstep delivery", "We deliver to your address"], ["pickup", "🏢 Office pick-up", "Collect from our destination office"]] as const).map(([v, t, d]) => (
+                <button
+                  key={v}
+                  type="button"
+                  aria-pressed={form.receiveBy === v}
+                  onClick={() => set({ receiveBy: form.receiveBy === v ? "" : v })}
+                  className={`text-left px-4 py-3 border rounded-sm ${form.receiveBy === v ? "border-[#C9A84C] bg-[#C9A84C]/10" : "border-[#d4cbbf] bg-white hover:border-[#C9A84C]"}`}
+                >
+                  <div className="text-sm text-[#0B1929] font-medium">{t}</div>
+                  <div className="text-xs text-[#4a5568]">{d}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="mb-3">
+            <label className={label}>Extra services</label>
+            <div className="flex flex-wrap gap-5">
+              <label className="flex items-center gap-2 text-sm text-[#0B1929] cursor-pointer">
+                <input type="checkbox" checked={form.packaging} onChange={(e) => set({ packaging: e.target.checked })} className="w-4 h-4 accent-[#C9A84C]" />
+                📦 Cargo packaging
+              </label>
+              <label className="flex items-center gap-2 text-sm text-[#0B1929] cursor-pointer">
+                <input type="checkbox" checked={form.warehousing} onChange={(e) => set({ warehousing: e.target.checked })} className="w-4 h-4 accent-[#C9A84C]" />
+                🏭 Cargo warehousing
+              </label>
+            </div>
+          </div>
           <div>
             <label className={label}>Additional Notes</label>
-            <textarea rows={2} value={form.notes} onChange={(e) => set({ notes: e.target.value })} className={`${input} resize-none`} placeholder="Doorstep delivery or office pick-up, special handling, etc." />
+            <textarea rows={2} value={form.notes} onChange={(e) => set({ notes: e.target.value })} className={`${input} resize-none`} placeholder="Special handling, preferred collection times, etc." />
           </div>
         </div>
 
