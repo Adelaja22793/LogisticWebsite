@@ -515,7 +515,7 @@ export default function ClientPortal({
               </tbody>
             </table>
           )}
-          <p className="text-[11px] text-[#4a5568] mt-4">Payments are processed securely by Paystack (card, bank transfer or USSD). Paid by cash or transfer at our office? It will show here once our team records it.</p>
+          <p className="text-[11px] text-[#4a5568] mt-4">{contact.payOnline !== false ? "Online payments are processed securely by Paystack (card, bank transfer or USSD). " : ""}Paid by bank transfer or at our office? It shows here as Paid once our team confirms it.</p>
         </div>
       )}
 

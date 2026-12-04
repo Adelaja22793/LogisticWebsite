@@ -599,12 +599,20 @@ app.get(`${P}/health`, (c) => c.json({ status: "ok" }));
 
 // Company contact details shown on the website, invoices and waybills. Any staff member can change them.
 const CONTACT_KEY = "settings:contact";
-type SiteContact = { phone: string; whatsapp: string; email: string; address: string; hours: string };
-const CONTACT_LABELS: Record<keyof SiteContact, string> = { phone: "Phone", whatsapp: "WhatsApp", email: "Email", address: "Address", hours: "Opening hours" };
+type SiteContact = {
+  phone: string; whatsapp: string; email: string; address: string; hours: string;
+  // Bank account customers can pay into by transfer (all optional).
+  bankName: string; accountName: string; accountNumber: string;
+};
+const CONTACT_LABELS: Record<keyof SiteContact, string> = {
+  phone: "Phone", whatsapp: "WhatsApp", email: "Email", address: "Address", hours: "Opening hours",
+  bankName: "Bank", accountName: "Account name", accountNumber: "Account number",
+};
 
 app.get(`${P}/site-contact`, async (c) => {
   try {
-    return c.json({ contact: (await kv.get(CONTACT_KEY)) ?? null });
+    // onlinePayments tells the website whether to offer Paystack (it needs PAYSTACK_SECRET_KEY).
+    return c.json({ contact: (await kv.get(CONTACT_KEY)) ?? null, onlinePayments: !!Deno.env.get("PAYSTACK_SECRET_KEY") });
   } catch (e) {
     console.log("GET /site-contact failed:", e);
     return c.json({ error: "Could not load contact details" }, 500);
@@ -1790,7 +1798,15 @@ app.put(`${P}/admin/site-contact`, async (c) => {
       email: str(b.email, 200),
       address: str(b.address, 300),
       hours: str(b.hours, 120),
+      bankName: str(b.bankName, 80),
+      accountName: str(b.accountName, 120),
+      accountNumber: str(b.accountNumber, 20).replace(/\s/g, ""),
     };
+    const anyBank = next.bankName || next.accountName || next.accountNumber;
+    if (anyBank && !(next.bankName && next.accountName && next.accountNumber)) {
+      return c.json({ error: "Please fill in the bank name, account name and account number, or leave all three empty" }, 400);
+    }
+    if (next.accountNumber && !/^\d{10}$/.test(next.accountNumber)) return c.json({ error: "The account number should be 10 digits" }, 400);
     if (!next.email || !EMAIL_RE.test(next.email)) return c.json({ error: "Please enter a valid email address" }, 400);
     if (!next.phone) return c.json({ error: "Please enter a phone number" }, 400);
     if (!next.address) return c.json({ error: "Please enter the office address" }, 400);

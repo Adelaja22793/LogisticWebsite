@@ -3,6 +3,7 @@ import { useSiteContact, telHref } from "./siteContact";
 import { waNumber } from "./whatsapp";
 import AdminPanel from "./AdminPanel";
 import ClientPortal from "./ClientPortal";
+import BankTransferBox from "./BankTransferBox";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
 import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, PACKAGING_FEE, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession } from "./adminStore";
 
@@ -1211,7 +1212,10 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
   };
 
   // Opened from the client portal for a shipment with no email on file: ask for one (Paystack sends the receipt there).
-  const needsEmail = !!preset && !preset.email;
+  // Paystack only when the server has it set up; otherwise customers pay by bank transfer.
+  const payOnline = contact.payOnline !== false;
+  const hasBank = !!contact.accountNumber;
+  const needsEmail = payOnline && !!preset && !preset.email;
   const payNow = async () => {
     if (!shipment || paid || paying) return;
     if (needsEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput.trim())) {
@@ -1348,6 +1352,9 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
           </span>
           <span className={`text-xs font-semibold tracking-wide ${paid ? "text-green-400" : "text-[#C9A84C]"}`}>{paid ? "PAID" : "UNPAID"}</span>
         </div>
+        {!paid && hasPrice && hasBank && (
+          <div className="mt-4"><BankTransferBox compact shipmentRef={shipment.ref} amount={total} clientName={shipment.clientName} /></div>
+        )}
       </div>
       {needsEmail && !paid && hasPrice && payEmailBox}
       {payErr && <p className="text-red-500 text-xs mb-3">{payErr}</p>}
@@ -1355,9 +1362,9 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
         <button onClick={() => window.print()} className="flex-1 border border-[#0B1929] text-[#0B1929] py-2.5 text-sm font-medium hover:bg-[#0B1929] hover:text-white transition-colors">
           Print / Save PDF
         </button>
-        {!paid && hasPrice ? (
+        {!paid && hasPrice && payOnline ? (
           <button onClick={payNow} disabled={paying} className="flex-1 btn-gold py-2.5 text-sm rounded-sm disabled:opacity-60">
-            {paying ? "Redirecting…" : `Pay ${naira(total)}`}
+            {paying ? "Redirecting…" : `Pay ${naira(total)} online`}
           </button>
         ) : (
           <button onClick={onClose} className="flex-1 btn-gold py-2.5 text-sm rounded-sm">Done</button>
@@ -1484,19 +1491,30 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
           {payErr && <p className="text-red-500 text-xs mb-3">{payErr}</p>}
 
           {mode === "pay" && !paid && hasPrice ? (
-            <div className="space-y-2">
-              <button onClick={payNow} disabled={paying} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">
-                {paying ? "Redirecting to Paystack…" : `Pay ${naira(total)} securely`}
-              </button>
+            <div className="space-y-3">
+              {payOnline && (
+                <>
+                  <button onClick={payNow} disabled={paying} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">
+                    {paying ? "Redirecting to Paystack…" : `Pay ${naira(total)} securely online`}
+                  </button>
+                  <p className="text-[11px] text-[#4a5568] text-center">Card, bank transfer or USSD on Paystack's secure page. Your invoice updates straight away.</p>
+                </>
+              )}
+              {hasBank && payOnline && <div className="flex items-center gap-3 text-[11px] text-[#4a5568] uppercase tracking-wide"><span className="flex-1 border-t border-[#d4cbbf]" />or<span className="flex-1 border-t border-[#d4cbbf]" /></div>}
+              <BankTransferBox shipmentRef={shipment.ref} amount={total} clientName={shipment.clientName} />
+              {!payOnline && !hasBank && (
+                <div className="bg-[#F5F0E8] border border-[#d4cbbf] text-sm text-[#0B1929] px-4 py-3">
+                  To pay, please contact our office{contact.phone ? <> on <strong className="whitespace-nowrap">{contact.phone}</strong></> : ""} for our account details.
+                </div>
+              )}
               <button onClick={() => setGenerated(true)} className="w-full border border-[#0B1929] text-[#0B1929] py-2.5 text-sm font-medium">View Invoice</button>
-              <p className="text-[11px] text-[#4a5568] text-center">You'll be taken to Paystack's secure page to pay by card, bank transfer or USSD, then brought back here.</p>
             </div>
           ) : (
             <div className="space-y-2">
               <button onClick={() => setGenerated(true)} className="w-full btn-gold py-3 text-sm rounded-sm">
                 {paid ? "View Receipt / Invoice" : "Generate Invoice"}
               </button>
-              {!paid && hasPrice && (
+              {!paid && hasPrice && payOnline && (
                 <button onClick={payNow} disabled={paying} className="w-full border border-[#0B1929] text-[#0B1929] py-2.5 text-sm font-medium disabled:opacity-60">
                   {paying ? "Redirecting to Paystack…" : `Pay ${naira(total)} Online`}
                 </button>

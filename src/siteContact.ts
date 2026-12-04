@@ -9,6 +9,12 @@ export type SiteContact = {
   email: string;
   address: string;
   hours: string;
+  /** Bank account customers can pay into by transfer. Empty when not set. */
+  bankName: string;
+  accountName: string;
+  accountNumber: string;
+  /** From the server: false when Paystack isn't set up, so the website hides "Pay online". */
+  payOnline?: boolean;
 };
 
 export const DEFAULT_CONTACT: SiteContact = {
@@ -17,6 +23,9 @@ export const DEFAULT_CONTACT: SiteContact = {
   email: "info@hamsygglobal.com",
   address: "Lagos, Nigeria",
   hours: "Mon – Sat, 8am – 6pm WAT",
+  bankName: "",
+  accountName: "",
+  accountNumber: "",
 };
 
 const CACHE_KEY = "hgg_site_contact";
@@ -46,7 +55,11 @@ export const getSiteContact = () => current;
 export function refreshSiteContact(): Promise<void> {
   loading ??= fetch(`${BASE}/site-contact`, { headers: { Authorization: `Bearer ${publicAnonKey}` } })
     .then((r) => (r.ok ? r.json() : null))
-    .then((d) => { if (d?.contact) setSiteContact(d.contact); })
+    .then((d) => {
+      if (!d) return;
+      const payOnline = typeof d.onlinePayments === "boolean" ? d.onlinePayments : undefined;
+      if (d.contact || payOnline !== undefined) setSiteContact({ ...current, ...(d.contact ?? {}), payOnline });
+    })
     .catch(() => { /* keep the cached or default details */ });
   return loading;
 }

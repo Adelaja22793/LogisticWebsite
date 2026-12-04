@@ -24,6 +24,9 @@ import {
   loadShipmentHistory,
   loadActivity,
   deleteShipment,
+  markShipmentPaidOffline,
+  clearShipmentPayment,
+  invoiceTotals,
   Shipment,
   ShipmentStep,
   loadRates,
@@ -793,6 +796,25 @@ function SiteContactEditor() {
           <label className={label}>Opening hours</label>
           <input value={form.hours} onChange={(e) => set("hours", e.target.value)} className={input} placeholder="Mon – Sat, 8am – 6pm WAT" />
         </div>
+        <div className="border-t border-[#d4cbbf] pt-5">
+          <div className="text-sm text-[#0B1929] font-medium">Bank account for transfers</div>
+          <p className="text-xs text-[#4a5568] mt-0.5 mb-3">Customers see this on their invoice and payment screen. Leave empty to hide the "Pay by bank transfer" option.</p>
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div>
+              <label className={label}>Bank</label>
+              <input value={form.bankName} onChange={(e) => set("bankName", e.target.value)} className={input} placeholder="e.g. GTBank" />
+            </div>
+            <div>
+              <label className={label}>Account number</label>
+              <input inputMode="numeric" value={form.accountNumber} onChange={(e) => set("accountNumber", e.target.value.replace(/\D/g, "").slice(0, 10))} className={`${input} mono`} placeholder="10 digits" />
+              {form.accountNumber && form.accountNumber.length !== 10 && <p className="text-xs text-red-500 mt-1">Account numbers have 10 digits.</p>}
+            </div>
+          </div>
+          <div className="mt-4">
+            <label className={label}>Account name</label>
+            <input value={form.accountName} onChange={(e) => set("accountName", e.target.value)} className={input} placeholder="As it appears on the account" />
+          </div>
+        </div>
         {msg && <p className={`text-sm ${msg.ok ? "text-green-700" : "text-red-500"}`}>{msg.ok ? "✓ " : ""}{msg.text}</p>}
         <button type="submit" disabled={saving || !touched || (!!form.whatsapp.trim() && !wa)} className="btn-gold px-6 py-3 text-sm rounded-sm font-semibold disabled:opacity-50">
           {saving ? "Saving…" : "Save Details"}
@@ -807,14 +829,106 @@ function SiteContactEditor() {
           <div className="whitespace-pre-line">{form.address || "—"}</div>
           {form.hours && <div className="text-[#C9A84C] text-xs mt-4">{form.hours}</div>}
         </div>
+        {form.accountNumber && (
+          <div className="mt-6 pt-4 border-t border-white/10 text-sm text-white/70 space-y-1">
+            <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-2">On invoices</div>
+            <div>{form.bankName || "—"}</div>
+            <div className="mono text-white">{form.accountNumber}</div>
+            <div>{form.accountName || "—"}</div>
+          </div>
+        )}
       </div>
+    </div>
+  );
+}
+
+// ─── Payment (record bank transfers and cash) ─────────────────────────────────
+
+const PAY_METHODS = ["Bank transfer", "Cash", "POS"] as const;
+
+function PaymentPanel({ shipment, onChanged }: { shipment: Shipment; onChanged: (s: Shipment) => void }) {
+  const p = shipment.payment?.status === "paid" ? shipment.payment : null;
+  const due = invoiceTotals(shipment.estimatedPrice || 0, []).total;
+  const [open, setOpen] = useState(false);
+  const [method, setMethod] = useState<(typeof PAY_METHODS)[number]>("Bank transfer");
+  const [amount, setAmount] = useState(String(Math.round(due * 100) / 100));
+  const [ref, setRef] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const isOwner = currentUser()?.role === "owner";
+
+  const record = async () => {
+    const n = Number(amount.replace(/,/g, ""));
+    if (!(n > 0)) { setErr("Enter the amount received."); return; }
+    setBusy(true); setErr("");
+    try {
+      onChanged(await markShipmentPaidOffline(shipment.ref, { amount: n, reference: [method, ref.trim()].filter(Boolean).join(" · ") }));
+      setOpen(false);
+    } catch (e) { setErr(e instanceof Error ? e.message : "Could not record the payment."); }
+    finally { setBusy(false); }
+  };
+  const undo = async () => {
+    setBusy(true); setErr("");
+    try { onChanged(await clearShipmentPayment(shipment.ref)); }
+    catch (e) { setErr(e instanceof Error ? e.message : "Could not undo."); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <div className="border border-[#d4cbbf] p-4 space-y-3">
+      <div className="text-xs text-[#C9A84C] tracking-widest uppercase font-medium">Payment</div>
+      {p ? (
+        <div className="bg-green-50 border border-green-200 px-3 py-2.5 text-sm text-green-800 flex items-start justify-between gap-3">
+          <div>
+            <strong>✓ Paid {fmt(p.amount)}</strong> on {new Date(p.paidAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}
+            <div className="text-xs mt-0.5">{p.method === "paystack" ? `Online (Paystack${p.channel ? `, ${p.channel.replace(/_/g, " ")}` : ""}) · ${p.reference}` : `${p.reference}${p.recordedBy ? ` · recorded by ${p.recordedBy}` : ""}`}</div>
+          </div>
+          {p.method === "offline" && isOwner && (
+            <button type="button" onClick={undo} disabled={busy} className="text-xs text-red-600 hover:underline flex-shrink-0">Undo</button>
+          )}
+        </div>
+      ) : !(shipment.estimatedPrice > 0) ? (
+        <p className="text-sm text-[#4a5568]">No price set yet.</p>
+      ) : !open ? (
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <span className="text-sm text-[#0B1929]">Not paid yet · <span className="mono font-semibold">{fmt(due)}</span> due</span>
+          <button type="button" onClick={() => setOpen(true)} className="text-sm px-4 py-2 border border-green-700 text-green-800 hover:bg-green-50 font-medium">Mark as paid</button>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <p className="text-xs text-[#4a5568]">Check that the money is in the account before recording it. The customer's invoice will show Paid.</p>
+          <div className="flex gap-2 flex-wrap">
+            {PAY_METHODS.map((m) => (
+              <button key={m} type="button" onClick={() => setMethod(m)} className={`text-xs px-3 py-1.5 border ${method === m ? "bg-[#0B1929] text-white border-[#0B1929]" : "border-[#d4cbbf] text-[#4a5568]"}`}>{m}</button>
+            ))}
+          </div>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Amount received (₦)</label>
+              <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm mono" />
+            </div>
+            <div>
+              <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Reference (optional)</label>
+              <input value={ref} onChange={(e) => setRef(e.target.value)} placeholder={method === "Bank transfer" ? "Sender name or bank ref" : "Receipt number"} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" />
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <button type="button" onClick={record} disabled={busy} className="flex-1 bg-green-700 text-white py-2.5 text-sm font-medium disabled:opacity-60">{busy ? "Saving…" : `Record ${method.toLowerCase()} payment`}</button>
+            <button type="button" onClick={() => { setOpen(false); setErr(""); }} className="px-4 border border-[#d4cbbf] text-sm text-[#4a5568]">Cancel</button>
+          </div>
+        </div>
+      )}
+      {err && <p className="text-red-500 text-xs">{err}</p>}
     </div>
   );
 }
 
 // ─── Status Editor ────────────────────────────────────────────────────────────
 
-function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSaved: () => void; onClose: () => void }) {
+function StatusEditor({ shipment: opened, onSaved, onClose }: { shipment: Shipment; onSaved: () => void; onClose: () => void }) {
+  // Payment is saved on its own; keep the latest copy so the main Save isn't treated as an edit clash.
+  const [shipment, setShipment] = useState(opened);
+  const onPaymentChanged = (s: Shipment) => { setShipment(s); onSaved(); };
   const [steps, setSteps] = useState<ShipmentStep[]>(shipment.steps);
   const [status, setStatus] = useState(shipment.status);
   const [location, setLocation] = useState(shipment.location);
@@ -1032,6 +1146,8 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
               )}
             </div>
           )}
+
+          <PaymentPanel shipment={shipment} onChanged={onPaymentChanged} />
 
           {isOwner && (
             <div className="border border-[#d4cbbf] p-4 space-y-3">
@@ -1541,7 +1657,14 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
         );
       } },
     { id: "price", header: "Est. Price", align: "right", sort: (s) => s.estimatedPrice || 0, csv: (s) => s.estimatedPrice || 0,
-      cell: (s) => <span className="mono text-[#C9A84C] font-semibold whitespace-nowrap">{s.estimatedPrice ? fmt(s.estimatedPrice) : "—"}</span> },
+      cell: (s) => (
+        <>
+          <span className="mono text-[#C9A84C] font-semibold whitespace-nowrap">{s.estimatedPrice ? fmt(s.estimatedPrice) : "—"}</span>
+          {s.estimatedPrice > 0 && (s.payment?.status === "paid"
+            ? <span className="block text-[11px] text-green-700 font-medium">Paid</span>
+            : <span className="block text-[11px] text-red-500">Unpaid</span>)}
+        </>
+      ) },
     ...(showProfit ? [{ id: "profit", header: "Profit", align: "right" as const, sort: (s: Shipment) => profitOf(s) ?? -Infinity, csv: (s: Shipment) => profitOf(s) ?? "",
       cell: (s: Shipment) => { const p = profitOf(s); return p === null ? <span className="text-[#9a7b2e] text-xs whitespace-nowrap" title="Costs not entered yet">No costs yet</span> : <span className={`mono text-xs font-semibold whitespace-nowrap ${p >= 0 ? "text-green-700" : "text-red-600"}`}>{fmt(p)}</span>; } }] : []),
     { id: "status", header: "Status", sort: (s) => s.status, csv: (s) => s.status, search: (s) => s.status, cell: statusBadge },
@@ -1596,7 +1719,7 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
                 <div className="text-xs text-[#4a5568]">{s.origin} → {s.destination}</div>
                 <div className="flex items-center justify-between mt-2 text-xs">
                   <span className="text-[#4a5568]">{s.service} · {weightOf(s).toFixed(1)}kg{s.eta ? ` · ETA ${s.eta}` : ""}</span>
-                  <span className="mono text-[#C9A84C] font-semibold">{s.estimatedPrice ? fmt(s.estimatedPrice) : ""}</span>
+                  <span className="mono text-[#C9A84C] font-semibold">{s.estimatedPrice ? fmt(s.estimatedPrice) : ""}{s.estimatedPrice > 0 && (s.payment?.status === "paid" ? <span className="ml-1.5 font-sans text-[11px] text-green-700">· Paid</span> : <span className="ml-1.5 font-sans text-[11px] text-red-500">· Unpaid</span>)}</span>
                 </div>
                 <ServiceTags s={s} />
                 <div className="mt-3">{actions(s, true)}</div>
