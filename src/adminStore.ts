@@ -34,7 +34,23 @@ export type Shipment = {
   /** One entry per package/parcel type. Older shipments don't have this — use getPackages(). */
   packages?: ShipmentPackage[];
   payment?: ShipmentPayment;
+  delivery?: ShipmentDelivery;
 };
+
+/** Proof of delivery. Photo and signature images are fetched separately (loadPod). */
+export type ShipmentDelivery = {
+  receivedBy: string;
+  deliveredAt: string;
+  note: string;
+  hasPhoto: boolean;
+  hasSignature: boolean;
+  recordedBy?: string;
+};
+
+export type PodImages = { photo?: string; signature?: string };
+
+/** What staff send to record proof of delivery. undefined image = keep the existing one, null = remove it. */
+export type DeliveryInput = { receivedBy: string; note: string; photo?: string | null; signature?: string | null };
 
 export type InvoiceExtra = "packaging" | "insurance";
 
@@ -111,7 +127,7 @@ export type StaffAccount = StaffUser & {
 export type TrackedShipment = Pick<
   Shipment,
   "ref" | "origin" | "destination" | "service" | "status" | "location" | "eta" | "steps"
->;
+> & { delivery?: Pick<ShipmentDelivery, "receivedBy" | "deliveredAt"> };
 
 export type NewShipmentInput = Omit<Shipment, "ref" | "createdAt" | "steps" | "status">;
 
@@ -279,7 +295,7 @@ export async function createShipment(
 
 export async function updateShipment(
   ref: string,
-  updates: Partial<Pick<Shipment, "steps" | "status" | "location" | "eta">>,
+  updates: Partial<Pick<Shipment, "steps" | "status" | "location" | "eta">> & { delivery?: DeliveryInput | null },
   notifyClient = true
 ): Promise<{ shipment: Shipment; notified: NotifyResult }> {
   const r = await request<{ shipment: Shipment; notified?: NotifyResult }>(
@@ -288,6 +304,10 @@ export async function updateShipment(
     true
   );
   return { shipment: r.shipment, notified: r.notified ?? null };
+}
+
+export async function loadPod(ref: string): Promise<PodImages> {
+  return request<PodImages>(`/admin/shipments/${encodeURIComponent(ref)}/pod`, {}, true);
 }
 
 export async function deleteShipment(ref: string): Promise<void> {
@@ -460,6 +480,10 @@ export type ClientEnquiry = {
   details: Record<string, string>; packageList?: ShipmentPackage[]; createdAt: string; status: "new" | "handled";
 };
 export type ClientOverview = { email: string; profile: ClientProfile; shipments: Shipment[]; enquiries: ClientEnquiry[] };
+
+export async function loadClientPod(ref: string): Promise<PodImages & { delivery: ShipmentDelivery | null }> {
+  return request(`/client/shipments/${encodeURIComponent(ref)}/pod`, {}, false, true);
+}
 
 export async function loadClientOverview(): Promise<ClientOverview> {
   return request<ClientOverview>("/client/overview", {}, false, true);

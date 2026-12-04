@@ -349,6 +349,12 @@ function TrackingForm({ inline = false, initialRef = "" }: { inline?: boolean; i
           <div className={`text-xs mb-4 ${inline ? "text-white/50" : "text-[#4a5568]"}`}>
             Current location: <span className={inline ? "text-white" : "text-[#0B1929] font-medium"}>{result.location}</span>
           </div>
+          {result.delivery && (
+            <div className={`text-xs mb-4 px-3 py-2 border ${inline ? "border-[#C9A84C]/40 text-white/80" : "border-green-200 bg-green-50 text-green-800"}`}>
+              ✓ Delivered{result.delivery.receivedBy ? <> · received by <strong>{result.delivery.receivedBy}</strong></> : null}
+              {result.delivery.deliveredAt && <> on {new Date(result.delivery.deliveredAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</>}
+            </div>
+          )}
           <div className="space-y-3">
             {result.steps.map((s) => (
               <div key={s.label} className="flex items-center gap-3">

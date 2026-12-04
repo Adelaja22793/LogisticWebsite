@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import { PodViewer, podDate } from "./ProofOfDelivery";
 import {
   Shipment,
   ClientOverview,
@@ -10,6 +11,8 @@ import {
   loadClientOverview,
   saveClientProfile,
   getPackages,
+  loadClientPod,
+  type PodImages,
   packageTotals,
   describePackage,
   invoiceTotals,
@@ -133,8 +136,28 @@ function ClientLogin({ onSignedIn }: { onSignedIn: () => void }) {
 function ShipmentDetail({ s, onPay, onInvoice }: { s: Shipment; onPay: () => void; onInvoice: () => void }) {
   const pk = getPackages(s);
   const t = packageTotals(pk, s.service);
+  const [podOpen, setPodOpen] = useState(false);
+  const [pod, setPod] = useState<PodImages | null>(null);
+  const [podErr, setPodErr] = useState("");
+  const openPod = () => {
+    setPodOpen(true); setPodErr("");
+    if (!pod) loadClientPod(s.ref).then(setPod).catch((e) => setPodErr(e instanceof Error ? e.message : "Could not load proof of delivery."));
+  };
   return (
     <div className="px-5 pb-6 pt-5 border-t border-[#d4cbbf]/60 space-y-6">
+      {s.delivery && (
+        <div className="bg-green-50 border border-green-200 px-4 py-3 flex items-center justify-between gap-4 flex-wrap text-sm">
+          <span className="text-green-800">
+            ✓ Delivered {podDate(s.delivery.deliveredAt)}{s.delivery.receivedBy && <> · received by <strong>{s.delivery.receivedBy}</strong></>}
+          </span>
+          {(s.delivery.hasPhoto || s.delivery.hasSignature) && (
+            <button onClick={openPod} className="text-xs px-3 py-2 border border-green-700 text-green-800 hover:bg-green-100">View proof of delivery</button>
+          )}
+        </div>
+      )}
+      {podOpen && (
+        <PodViewer refNo={s.ref} delivery={s.delivery} images={pod} loading={!pod && !podErr} error={podErr} onClose={() => setPodOpen(false)} />
+      )}
       <div className="grid md:grid-cols-4 gap-4 text-sm">
         {[
           ["Route", `${s.origin} → ${s.destination}`],

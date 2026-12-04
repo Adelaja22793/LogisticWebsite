@@ -1,10 +1,14 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { shrinkImage, SignaturePad, PodViewer, podDate } from "./ProofOfDelivery";
 import { buildWaybillHtml, buildLabelsHtml, type Receiver } from "./waybill";
 import {
   loadShipments,
   createShipment,
   updateShipment,
   type NotifyResult,
+  type PodImages,
+  type DeliveryInput,
+  loadPod,
   deleteShipment,
   Shipment,
   ShipmentStep,
@@ -567,6 +571,32 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
   const [notified, setNotified] = useState<NotifyResult>(null);
   const changed = status !== shipment.status || location !== shipment.location || eta !== shipment.eta;
 
+  // Proof of delivery. photo/signature: undefined = unchanged, null = removed, string = new image.
+  const prevPod = shipment.delivery;
+  const [receivedBy, setReceivedBy] = useState(prevPod?.receivedBy ?? "");
+  const [podNote, setPodNote] = useState(prevPod?.note ?? "");
+  const [photo, setPhoto] = useState<string | null | undefined>(undefined);
+  const [signature, setSignature] = useState<string | null | undefined>(undefined);
+  const [resign, setResign] = useState(false);
+  const [existingPod, setExistingPod] = useState<PodImages | null>(null);
+  const [podErr, setPodErr] = useState("");
+  const [removePod, setRemovePod] = useState(false);
+  useEffect(() => {
+    if (prevPod && (prevPod.hasPhoto || prevPod.hasSignature)) loadPod(shipment.ref).then(setExistingPod).catch(() => setExistingPod(null));
+  }, [prevPod, shipment.ref]);
+  const showPod = status === "Delivered" || !!prevPod;
+  const podTouched = receivedBy !== (prevPod?.receivedBy ?? "") || podNote !== (prevPod?.note ?? "") || photo !== undefined || signature !== undefined;
+  const shownPhoto = photo === undefined ? existingPod?.photo : photo;
+  const shownSignature = signature === undefined ? existingPod?.signature : signature;
+
+  const pickPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setPodErr("");
+    try { setPhoto(await shrinkImage(file)); } catch (err) { setPodErr(err instanceof Error ? err.message : "Could not read that photo."); }
+  };
+
   const today = new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 
   const toggleStep = (i: number) => {
@@ -583,7 +613,10 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
     setSaving(true);
     setSaveErr("");
     try {
-      const { notified: mail } = await updateShipment(shipment.ref, { steps, status, location, eta }, notifyClient);
+      const delivery: DeliveryInput | null | undefined = removePod
+        ? null
+        : showPod && podTouched ? { receivedBy, note: podNote, photo, signature } : undefined;
+      const { notified: mail } = await updateShipment(shipment.ref, { steps, status, location, eta, ...(delivery !== undefined && { delivery }) }, notifyClient);
       setNotified(mail);
       setSaved(true);
       // Leave a little longer when there is an email result to read.
@@ -655,6 +688,67 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">ETA</label>
             <input value={eta} onChange={(e) => setEta(e.target.value)} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="e.g. 15 Sep 2026" />
           </div>
+
+          {showPod && (
+            <div className="border border-[#C9A84C]/60 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="text-xs text-[#C9A84C] tracking-widest uppercase font-medium">Proof of Delivery</div>
+                {prevPod && !removePod && (
+                  <button type="button" onClick={() => setRemovePod(true)} className="text-xs text-red-500 hover:underline">Remove proof</button>
+                )}
+              </div>
+              {removePod ? (
+                <p className="text-sm text-[#4a5568]">
+                  The recorded proof of delivery will be removed when you save.{" "}
+                  <button type="button" onClick={() => setRemovePod(false)} className="text-[#C9A84C] hover:underline">Undo</button>
+                </p>
+              ) : (
+                <>
+                  {prevPod && <p className="text-xs text-[#4a5568]">Recorded {podDate(prevPod.deliveredAt)}{prevPod.recordedBy ? ` by ${prevPod.recordedBy}` : ""}.</p>}
+                  <div>
+                    <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Received by</label>
+                    <input value={receivedBy} onChange={(e) => setReceivedBy(e.target.value)} placeholder="Name of the person who collected it" className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" />
+                  </div>
+                  <div>
+                    <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Photo</label>
+                    {shownPhoto ? (
+                      <div className="flex items-start gap-3">
+                        <img src={shownPhoto} alt="Delivery photo" className="w-28 h-28 object-cover border border-[#d4cbbf]" />
+                        <div className="flex flex-col gap-2 text-xs">
+                          <label className="text-[#C9A84C] hover:underline cursor-pointer">Replace<input type="file" accept="image/*" capture="environment" onChange={pickPhoto} className="hidden" /></label>
+                          <button type="button" onClick={() => setPhoto(null)} className="text-red-500 hover:underline text-left">Remove</button>
+                        </div>
+                      </div>
+                    ) : (
+                      <label className="flex items-center justify-center gap-2 border border-dashed border-[#C9A84C] py-4 text-sm text-[#0B1929] cursor-pointer hover:bg-[#F5F0E8]">
+                        📷 Take or upload a photo
+                        <input type="file" accept="image/*" capture="environment" onChange={pickPhoto} className="hidden" />
+                      </label>
+                    )}
+                  </div>
+                  <div>
+                    <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Signature</label>
+                    {shownSignature && !resign ? (
+                      <div className="flex items-start gap-3">
+                        <img src={shownSignature} alt="Signature" className="w-48 border border-[#d4cbbf] bg-white" />
+                        <div className="flex flex-col gap-2 text-xs">
+                          <button type="button" onClick={() => { setResign(true); setSignature(null); }} className="text-[#C9A84C] hover:underline text-left">Sign again</button>
+                          <button type="button" onClick={() => setSignature(null)} className="text-red-500 hover:underline text-left">Remove</button>
+                        </div>
+                      </div>
+                    ) : (
+                      <SignaturePad onChange={setSignature} />
+                    )}
+                  </div>
+                  <div>
+                    <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Note (optional)</label>
+                    <input value={podNote} onChange={(e) => setPodNote(e.target.value)} placeholder="e.g. Left with security at reception" className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" />
+                  </div>
+                  {podErr && <p className="text-red-500 text-xs">{podErr}</p>}
+                </>
+              )}
+            </div>
+          )}
 
           <NotifyCheckbox
             checked={notifyClient}
@@ -742,6 +836,13 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
   const [search, setSearch] = useState("");
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [printing, setPrinting] = useState<Shipment | null>(null);
+  const [podFor, setPodFor] = useState<Shipment | null>(null);
+  const [podImages, setPodImages] = useState<PodImages | null>(null);
+  const [podErr, setPodErr] = useState("");
+  const openPod = (s: Shipment) => {
+    setPodFor(s); setPodImages(null); setPodErr("");
+    loadPod(s.ref).then(setPodImages).catch((e) => setPodErr(e instanceof Error ? e.message : "Could not load proof of delivery."));
+  };
 
   const filtered = shipments.filter((s) =>
     s.ref.toLowerCase().includes(search.toLowerCase()) ||
@@ -820,6 +921,9 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
                   <td className="py-3 pr-3 mono text-[#C9A84C] font-semibold">{s.estimatedPrice ? fmt(s.estimatedPrice) : "—"}</td>
                   <td className="py-3 pr-3">
                     <span className={`px-2 py-1 text-xs rounded-sm font-medium ${getColor(s.status)}`}>{s.status}</span>
+                    {s.delivery && (
+                      <button onClick={() => openPod(s)} className="block mt-1 text-xs text-[#C9A84C] hover:underline" title="View proof of delivery">✓ Proof of delivery</button>
+                    )}
                   </td>
                   <td className="py-3 pr-3 text-[#4a5568] text-xs mono">{s.eta || "—"}</td>
                   <td className="py-3">
@@ -837,6 +941,9 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
       )}
       {editing && <StatusEditor shipment={editing} onSaved={onRefresh} onClose={() => setEditing(null)} />}
       {printing && <PrintDocsDialog shipment={printing} onClose={() => setPrinting(null)} />}
+      {podFor && (
+        <PodViewer refNo={podFor.ref} delivery={podFor.delivery} images={podImages} loading={!podImages && !podErr} error={podErr} onClose={() => setPodFor(null)} />
+      )}
       {confirmDel && (
         <div className="fixed inset-0 z-[300] bg-[#0B1929]/80 flex items-center justify-center p-4">
           <div className="bg-white p-6 max-w-sm w-full">

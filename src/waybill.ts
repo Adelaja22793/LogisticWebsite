@@ -154,7 +154,9 @@ ${pk.map((p, i) => `<tr><td>${i + 1}</td><td>${esc(p.label || `Package ${i + 1}`
     : `<span class="stamp unpaid">UNPAID</span>`}</b></div>
 </section>
 
-<div class="sigs">${sign("Shipper")}${sign("Received by Hamsy-G")}${sign("Delivered to receiver")}</div>
+<div class="sigs">${sign("Shipper")}${sign("Received by Hamsy-G")}${s.delivery
+    ? `<div class="sig"><div class="sl" style="display:flex;align-items:flex-end;font-weight:bold">${esc(s.delivery.receivedBy || "—")}</div><div>Delivered to receiver</div><div class="muted">${esc(day(s.delivery.deliveredAt))}${s.delivery.hasSignature ? " · signed electronically" : ""}</div></div>`
+    : sign("Delivered to receiver")}</div>
 
 <p class="terms">The shipper confirms the contents are accurately described and contain no prohibited or dangerous goods. Goods are carried subject to Hamsy-G Global Logistics standard terms of carriage. Chargeable weight is the greater of actual and volumetric weight (air ÷5000, sea ÷1000). Track this shipment at any time by scanning the QR code or entering ${esc(s.ref)} on our website.</p>
 

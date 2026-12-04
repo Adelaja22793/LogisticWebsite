@@ -91,10 +91,28 @@ type Shipment = {
   estimatedPrice: number;
   packages?: ShipmentPackage[];
   payment?: ShipmentPayment;
+  delivery?: ShipmentDelivery;
   createdBy?: string;
   updatedBy?: string;
   updatedAt?: string;
 };
+
+/** Proof of delivery. The photo and signature images live separately under "pod:<REF>". */
+type ShipmentDelivery = {
+  receivedBy: string;
+  deliveredAt: string;
+  note: string;
+  hasPhoto: boolean;
+  hasSignature: boolean;
+  recordedBy: string;
+};
+type PodImages = { photo?: string; signature?: string };
+
+// Images arrive as data URLs, already shrunk in the browser. Cap each at ~600 KB.
+const POD_IMAGE_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const podImage = (v: unknown): string | undefined =>
+  typeof v === "string" && v.length <= 800_000 && POD_IMAGE_RE.test(v) ? v : undefined;
+const podKey = (ref: string) => `pod:${ref.trim().toUpperCase()}`;
 
 type ShipmentPackage = { label: string; weight: number; quantity: number; dimensions: { l: number; w: number; h: number } };
 
@@ -237,6 +255,7 @@ function publicView(s: Shipment) {
     location: s.location,
     eta: s.eta,
     steps: s.steps,
+    ...(s.delivery && { delivery: { receivedBy: s.delivery.receivedBy, deliveredAt: s.delivery.deliveredAt } }),
   };
 }
 
@@ -1100,6 +1119,20 @@ app.get(`${P}/client/overview`, async (c) => {
   }
 });
 
+// Customers can see the proof of delivery for their own shipments only.
+app.get(`${P}/client/shipments/:ref/pod`, async (c) => {
+  try {
+    const email = c.get("clientEmail") as string;
+    const s: Shipment | undefined = await kv.get(shipmentKey(c.req.param("ref")));
+    if (!s || (s.clientEmail || "").trim().toLowerCase() !== email) return c.json({ error: "Shipment not found" }, 404);
+    const images: PodImages = (await kv.get(podKey(s.ref))) ?? {};
+    return c.json({ delivery: s.delivery ?? null, ...images });
+  } catch (e) {
+    console.log("GET /client/shipments/:ref/pod failed:", e);
+    return c.json({ error: "Could not load proof of delivery." }, 500);
+  }
+});
+
 app.put(`${P}/client/profile`, async (c) => {
   try {
     const email = c.get("clientEmail") as string;
@@ -1369,6 +1402,7 @@ async function sendShipmentUpdateEmail(
     ["Estimated arrival", s.eta || "—"],
     ["Route", `${s.origin || "—"} → ${s.destination || "—"}`],
     ["Service", s.service],
+    ...(s.delivery?.receivedBy ? [["Received by", s.delivery.receivedBy] as [string, string]] : []),
   ];
   const html = `<div style="font-family:Arial,sans-serif;max-width:600px">
 <div style="background:#0B1929;color:#C9A84C;padding:16px 20px;font-size:13px;letter-spacing:2px;text-transform:uppercase">Hamsy-G Global Logistics · Shipment ${kind === "registered" ? "Received" : "Update"}</div>
@@ -1479,9 +1513,32 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
       };
     }
     if (b.clearPayment === true) delete updated.payment;
+    // Proof of delivery: { receivedBy, note, photo?, signature? } to record, null to remove.
+    if (b.delivery === null) {
+      delete updated.delivery;
+      await kv.del(podKey(existing.ref));
+    } else if (b.delivery && typeof b.delivery === "object") {
+      const prev: PodImages = (await kv.get(podKey(existing.ref))) ?? {};
+      const images: PodImages = {
+        photo: b.delivery.photo === null ? undefined : podImage(b.delivery.photo) ?? prev.photo,
+        signature: b.delivery.signature === null ? undefined : podImage(b.delivery.signature) ?? prev.signature,
+      };
+      if (b.delivery.photo && !podImage(b.delivery.photo)) return c.json({ error: "The delivery photo is too large or not an image." }, 400);
+      if (b.delivery.signature && !podImage(b.delivery.signature)) return c.json({ error: "The signature image is not valid." }, 400);
+      updated.delivery = {
+        receivedBy: str(b.delivery.receivedBy, 120),
+        note: str(b.delivery.note, 500),
+        deliveredAt: existing.delivery?.deliveredAt || new Date().toISOString(),
+        hasPhoto: !!images.photo,
+        hasSignature: !!images.signature,
+        recordedBy: who(c),
+      };
+      await kv.set(podKey(existing.ref), images);
+    }
     await kv.set(key, updated);
     // Email the customer when the status, location or ETA changed, unless staff ticked it off.
-    const changed = updated.status !== existing.status || updated.location !== existing.location || updated.eta !== existing.eta;
+    const changed = updated.status !== existing.status || updated.location !== existing.location || updated.eta !== existing.eta
+      || (!!updated.delivery && !existing.delivery);
     const notified = changed && b.notifyClient !== false ? await sendShipmentUpdateEmail(updated, "update") : null;
     return c.json({ shipment: updated, notified });
   } catch (e) {
@@ -1490,9 +1547,20 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
   }
 });
 
+app.get(`${P}/admin/shipments/:ref/pod`, async (c) => {
+  try {
+    const images: PodImages = (await kv.get(podKey(c.req.param("ref")))) ?? {};
+    return c.json(images);
+  } catch (e) {
+    console.log("GET /admin/shipments/:ref/pod failed:", e);
+    return c.json({ error: "Could not load proof of delivery" }, 500);
+  }
+});
+
 app.delete(`${P}/admin/shipments/:ref`, async (c) => {
   try {
     await kv.del(shipmentKey(c.req.param("ref")));
+    await kv.del(podKey(c.req.param("ref")));
     return c.json({ ok: true });
   } catch (e) {
     console.log("DELETE /admin/shipments failed:", e);
