@@ -49,6 +49,7 @@ import {
   setEnquiryStatus,
   deleteEnquiry,
 } from "./adminStore";
+import { waNumber, whatsAppLink, whatsAppText } from "./whatsapp";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry, rateForCountry, parsePlace } from "./shippingData";
 
 const STEP_LABELS = [
@@ -378,6 +379,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
         <div className="flex justify-between"><span className="text-[#4a5568]">Total Est.</span><span className="text-[#C9A84C] font-bold">{fmt(done.estimatedPrice)}</span></div>
       </div>
       <NotifyNote notified={notified} email={done.clientEmail} />
+      <div className="flex justify-center mb-5"><WhatsAppButton shipment={done} kind="registered" /></div>
       <div className="flex justify-center gap-3 mb-4">
         <button onClick={() => setPrintDoc("waybill")} className="border border-[#C9A84C] text-[#0B1929] px-5 py-2.5 text-sm rounded-sm hover:bg-[#F5F0E8]">🖨 Print Waybill</button>
         <button onClick={() => setPrintDoc("labels")} className="border border-[#C9A84C] text-[#0B1929] px-5 py-2.5 text-sm rounded-sm hover:bg-[#F5F0E8]">🏷 Print Labels</button>
@@ -689,6 +691,43 @@ function NotifyNote({ notified, email }: { notified: NotifyResult; email: string
   );
 }
 
+// ─── WhatsApp (one tap) ───────────────────────────────────────────────────────
+
+const WA_ICON = (
+  <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="currentColor">
+    <path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18.2a8.2 8.2 0 0 1-4.2-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2Zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.3-.4.3-.4.7-1.4.1-.2 0-.3 0-.5l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.2 5.2 0 0 0 1.1 2.7 11.8 11.8 0 0 0 4.5 4c1.7.7 2.3.8 3.2.6a2.7 2.7 0 0 0 1.8-1.3 2.2 2.2 0 0 0 .2-1.3c-.1-.1-.3-.2-.5-.3Z" />
+  </svg>
+);
+
+function WhatsAppButton({ shipment, kind, label }: {
+  shipment: Parameters<typeof whatsAppText>[0] & { clientPhone?: string };
+  kind: "registered" | "update";
+  label?: string;
+}) {
+  const [opened, setOpened] = useState(false);
+  const number = waNumber(shipment.clientPhone);
+  if (!number) {
+    return <p className="text-xs text-[#4a5568]">WhatsApp: no usable customer phone number on this shipment.</p>;
+  }
+  const href = whatsAppLink(shipment.clientPhone, whatsAppText(shipment, kind));
+  return (
+    <div className="flex items-center gap-3 flex-wrap">
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={() => setOpened(true)}
+        className="inline-flex items-center gap-2 bg-[#25D366] hover:bg-[#1ebe5b] text-white text-sm font-semibold px-4 py-2.5 rounded-sm"
+      >
+        {WA_ICON} {label || "Send on WhatsApp"}
+      </a>
+      <span className="text-xs text-[#4a5568]">
+        {opened ? "✓ WhatsApp opened. Press send there." : <>To <span className="mono">+{number}</span>, message written for you</>}
+      </span>
+    </div>
+  );
+}
+
 // ─── Status Editor ────────────────────────────────────────────────────────────
 
 function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSaved: () => void; onClose: () => void }) {
@@ -950,6 +989,9 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
             hint={changed ? undefined : "Only sent when the status, location or ETA changes."}
           />
           {saved && <NotifyNote notified={notified} email={shipment.clientEmail} />}
+          <div className="bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-3">
+            <WhatsAppButton shipment={{ ...shipment, status, location, eta }} kind="update" label="Send this update on WhatsApp" />
+          </div>
           <ShipmentHistory shipmentRef={shipment.ref} />
 
           {saveErr && <p className="text-red-500 text-xs">{saveErr}</p>}
@@ -1169,7 +1211,8 @@ function BulkUpdateDialog({ shipments, onClose, onDone, onFinished }: {
   const [notifyClient, setNotifyClient] = useState(true);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(0);
-  const [result, setResult] = useState<{ ok: number; failed: { ref: string; error: string }[]; emailed: number } | null>(null);
+  const [result, setResult] = useState<{ ok: number; failed: { ref: string; error: string }[]; emailed: number; updated: Shipment[] } | null>(null);
+  const [waSent, setWaSent] = useState<Record<string, boolean>>({});
 
   const withEmail = shipments.filter((s) => VALID_EMAIL.test((s.clientEmail || "").trim())).length;
   const nothing = !status && !location.trim() && !eta.trim() && !batch.trim() && !step;
@@ -1186,12 +1229,13 @@ function BulkUpdateDialog({ shipments, onClose, onDone, onFinished }: {
     setRunning(true); setProgress(0);
     const failed: { ref: string; error: string }[] = [];
     let ok = 0, emailed = 0, done = 0;
+    const updated: Shipment[] = [];
     const queue = [...shipments];
     const worker = async () => {
       for (let s = queue.shift(); s; s = queue.shift()) {
         const steps = step ? stepsFor(s) : undefined;
         try {
-          const { notified } = await updateShipment(s.ref, {
+          const { shipment: saved, notified } = await updateShipment(s.ref, {
             ...(status && { status }),
             ...(location.trim() && { location: location.trim() }),
             ...(eta.trim() && { eta: eta.trim() }),
@@ -1200,6 +1244,7 @@ function BulkUpdateDialog({ shipments, onClose, onDone, onFinished }: {
             bulk: true,
           }, notifyClient);
           ok++;
+          updated.push(saved);
           if (notified?.ok) emailed++;
         } catch (e) {
           failed.push({ ref: s.ref, error: e instanceof Error ? e.message : "Failed" });
@@ -1208,7 +1253,8 @@ function BulkUpdateDialog({ shipments, onClose, onDone, onFinished }: {
       }
     };
     await Promise.all([worker(), worker(), worker()]); // three at a time
-    setResult({ ok, failed, emailed });
+    updated.sort((a, b) => shipments.findIndex((x) => x.ref === a.ref) - shipments.findIndex((x) => x.ref === b.ref));
+    setResult({ ok, failed, emailed, updated });
     setRunning(false);
     onDone();
   };
@@ -1233,6 +1279,30 @@ function BulkUpdateDialog({ shipments, onClose, onDone, onFinished }: {
               <div className="text-sm">
                 <div className="text-red-600 font-medium mb-1">{result.failed.length} could not be updated:</div>
                 {result.failed.map((f) => <div key={f.ref} className="text-xs"><span className="mono">{f.ref}</span> · {f.error}</div>)}
+              </div>
+            )}
+            {result.updated.length > 0 && (
+              <div>
+                <div className="text-xs text-[#4a5568] uppercase tracking-wide mb-1">Send on WhatsApp</div>
+                <p className="text-xs text-[#4a5568] mb-2">Tap each customer to open WhatsApp with the update written, then press send.</p>
+                <div className="border border-[#d4cbbf] divide-y divide-[#eee] max-h-64 overflow-y-auto">
+                  {result.updated.map((s) => {
+                    const href = whatsAppLink(s.clientPhone, whatsAppText(s, "update"));
+                    return (
+                      <div key={s.ref} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                        <span className="min-w-0 truncate"><span className="mono text-[#C9A84C] text-xs">{s.ref}</span> · {s.clientName}</span>
+                        {href ? (
+                          <a href={href} target="_blank" rel="noopener noreferrer" onClick={() => setWaSent((m) => ({ ...m, [s.ref]: true }))}
+                            className={`shrink-0 inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-sm ${waSent[s.ref] ? "bg-[#e7f8ee] text-[#128C4A] border border-[#25D366]" : "bg-[#25D366] text-white hover:bg-[#1ebe5b]"}`}>
+                            {WA_ICON} {waSent[s.ref] ? "Opened ✓" : "WhatsApp"}
+                          </a>
+                        ) : (
+                          <span className="shrink-0 text-xs text-[#4a5568]">No phone</span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
             <button onClick={onFinished} className="btn-gold w-full py-3 text-sm rounded-sm font-semibold">Done</button>
