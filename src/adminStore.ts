@@ -35,7 +35,21 @@ export type Shipment = {
   packages?: ShipmentPackage[];
   payment?: ShipmentPayment;
   delivery?: ShipmentDelivery;
+  /** What the shipment cost the business. Only sent to owners. */
+  costs?: ShipmentCost[];
 };
+
+export type ShipmentCost = { label: string; amount: number };
+
+export const COST_PRESETS = [
+  "Airline / shipping line freight", "Customs & duty", "Clearing agent", "Last-mile delivery",
+  "Packaging", "Insurance", "Storage", "Other",
+];
+
+/** Money charged to the customer: what they paid, or the invoice estimate if unpaid. */
+export const shipmentRevenue = (s: Shipment) => (s.payment?.status === "paid" ? s.payment.amount : s.estimatedPrice) || 0;
+export const shipmentCost = (s: Shipment) => (s.costs ?? []).reduce((a, c) => a + (c.amount || 0), 0);
+export const hasCosts = (s: Shipment) => (s.costs?.length ?? 0) > 0;
 
 /** Proof of delivery. Photo and signature images are fetched separately (loadPod). */
 export type ShipmentDelivery = {
@@ -295,7 +309,7 @@ export async function createShipment(
 
 export async function updateShipment(
   ref: string,
-  updates: Partial<Pick<Shipment, "steps" | "status" | "location" | "eta">> & { delivery?: DeliveryInput | null },
+  updates: Partial<Pick<Shipment, "steps" | "status" | "location" | "eta" | "costs">> & { delivery?: DeliveryInput | null },
   notifyClient = true
 ): Promise<{ shipment: Shipment; notified: NotifyResult }> {
   const r = await request<{ shipment: Shipment; notified?: NotifyResult }>(

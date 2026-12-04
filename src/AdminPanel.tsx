@@ -9,6 +9,11 @@ import {
   type PodImages,
   type DeliveryInput,
   loadPod,
+  type ShipmentCost,
+  COST_PRESETS,
+  shipmentRevenue,
+  shipmentCost,
+  hasCosts,
   deleteShipment,
   Shipment,
   ShipmentStep,
@@ -589,6 +594,18 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
   const shownPhoto = photo === undefined ? existingPod?.photo : photo;
   const shownSignature = signature === undefined ? existingPod?.signature : signature;
 
+  // Costs (owners only)
+  const isOwner = currentUser()?.role === "owner";
+  type CostRow = { id: number; label: string; amount: string };
+  const [costRows, setCostRows] = useState<CostRow[]>(() => (shipment.costs ?? []).map((c, i) => ({ id: i + 1, label: c.label, amount: String(c.amount) })));
+  const cleanCosts = (rows: CostRow[]): ShipmentCost[] =>
+    rows.map((r) => ({ label: r.label.trim(), amount: Math.round(Number(r.amount.replace(/[^0-9.]/g, "")) || 0) })).filter((c) => c.label && c.amount > 0);
+  const costsChanged = JSON.stringify(cleanCosts(costRows)) !== JSON.stringify(shipment.costs ?? []);
+  const addCost = (label = "") => setCostRows((l) => [...l, { id: Math.max(0, ...l.map((r) => r.id)) + 1, label, amount: "" }]);
+  const totalCost = cleanCosts(costRows).reduce((a, c) => a + c.amount, 0);
+  const revenue = shipmentRevenue(shipment);
+  const profit = revenue - totalCost;
+
   const pickPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -616,7 +633,11 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
       const delivery: DeliveryInput | null | undefined = removePod
         ? null
         : showPod && podTouched ? { receivedBy, note: podNote, photo, signature } : undefined;
-      const { notified: mail } = await updateShipment(shipment.ref, { steps, status, location, eta, ...(delivery !== undefined && { delivery }) }, notifyClient);
+      const { notified: mail } = await updateShipment(
+        shipment.ref,
+        { steps, status, location, eta, ...(delivery !== undefined && { delivery }), ...(isOwner && costsChanged && { costs: cleanCosts(costRows) }) },
+        notifyClient
+      );
       setNotified(mail);
       setSaved(true);
       // Leave a little longer when there is an email result to read.
@@ -750,6 +771,34 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
             </div>
           )}
 
+          {isOwner && (
+            <div className="border border-[#d4cbbf] p-4 space-y-3">
+              <div className="text-xs text-[#C9A84C] tracking-widest uppercase font-medium">Costs for this shipment <span className="text-[#4a5568] normal-case tracking-normal">· 🔒 owners only</span></div>
+              {costRows.map((r) => (
+                <div key={r.id} className="flex gap-2 items-center">
+                  <input value={r.label} onChange={(e) => setCostRows((l) => l.map((x) => (x.id === r.id ? { ...x, label: e.target.value } : x)))} placeholder="What it was for" list="hgg-cost-presets" className="flex-1 min-w-0 px-3 py-2 border border-[#d4cbbf] text-sm rounded-sm" />
+                  <input value={r.amount} onChange={(e) => setCostRows((l) => l.map((x) => (x.id === r.id ? { ...x, amount: e.target.value } : x)))} inputMode="numeric" placeholder="₦ amount" aria-label={`Amount for ${r.label || "cost"}`} className="w-32 px-3 py-2 border border-[#d4cbbf] text-sm rounded-sm mono text-right" />
+                  <button type="button" onClick={() => setCostRows((l) => l.filter((x) => x.id !== r.id))} className="text-red-500 px-1" aria-label="Remove cost">✕</button>
+                </div>
+              ))}
+              <datalist id="hgg-cost-presets">{COST_PRESETS.map((c) => <option key={c} value={c} />)}</datalist>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                <button type="button" onClick={() => addCost()} className="text-[#C9A84C] hover:underline font-medium">+ Add cost</button>
+                {COST_PRESETS.filter((c) => !costRows.some((r) => r.label === c)).slice(0, 5).map((c) => (
+                  <button key={c} type="button" onClick={() => addCost(c)} className="text-[#4a5568] hover:text-[#C9A84C]">{c}</button>
+                ))}
+              </div>
+              <div className="bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-3 text-sm space-y-1">
+                <div className="flex justify-between"><span className="text-[#4a5568]">Charged to customer{shipment.payment?.status === "paid" ? " (paid)" : " (estimate)"}</span><span className="mono">{fmt(revenue)}</span></div>
+                <div className="flex justify-between"><span className="text-[#4a5568]">Total costs</span><span className="mono text-red-600">− {fmt(totalCost)}</span></div>
+                <div className="flex justify-between font-bold border-t border-[#d4cbbf] pt-1.5">
+                  <span>Profit</span>
+                  <span className={`mono ${profit >= 0 ? "text-green-700" : "text-red-600"}`}>{fmt(profit)}{revenue > 0 && ` (${Math.round((profit / revenue) * 100)}%)`}</span>
+                </div>
+              </div>
+            </div>
+          )}
+
           <NotifyCheckbox
             checked={notifyClient}
             onChange={setNotifyClient}
@@ -836,6 +885,7 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
   const [search, setSearch] = useState("");
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [printing, setPrinting] = useState<Shipment | null>(null);
+  const showProfit = currentUser()?.role === "owner";
   const [podFor, setPodFor] = useState<Shipment | null>(null);
   const [podImages, setPodImages] = useState<PodImages | null>(null);
   const [podErr, setPodErr] = useState("");
@@ -882,7 +932,7 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
           <table className="w-full min-w-[900px] text-sm">
             <thead>
               <tr className="border-b border-[#d4cbbf]">
-                {["Reference", "Client", "Route", "Service", "Weight / Qty", "Est. Price", "Status", "ETA", "Actions"].map((h) => (
+                {["Reference", "Client", "Route", "Service", "Weight / Qty", "Est. Price", ...(showProfit ? ["Profit"] : []), "Status", "ETA", "Actions"].map((h) => (
                   <th key={h} className="text-left text-[#4a5568] text-xs tracking-widest uppercase pb-3 font-medium pr-3">{h}</th>
                 ))}
               </tr>
@@ -919,6 +969,14 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
                     })()}
                   </td>
                   <td className="py-3 pr-3 mono text-[#C9A84C] font-semibold">{s.estimatedPrice ? fmt(s.estimatedPrice) : "—"}</td>
+                  {showProfit && (
+                    <td className="py-3 pr-3 text-xs">
+                      {hasCosts(s) ? (() => {
+                        const p = shipmentRevenue(s) - shipmentCost(s);
+                        return <span className={`mono font-semibold ${p >= 0 ? "text-green-700" : "text-red-600"}`}>{fmt(p)}</span>;
+                      })() : <span className="text-[#9a7b2e]">Costs not entered</span>}
+                    </td>
+                  )}
                   <td className="py-3 pr-3">
                     <span className={`px-2 py-1 text-xs rounded-sm font-medium ${getColor(s.status)}`}>{s.status}</span>
                     {s.delivery && (
@@ -1176,11 +1234,34 @@ function esc(v: unknown): string {
 }
 
 type ReportGroup = [string, { count: number; value: number; paid: number }][];
+type ProfitGroup = [string, { count: number; revenue: number; costs: number }][];
+
+/** Profit figures cover only shipments that have costs entered, so missing costs never inflate profit. */
+function profitSummary(rows: Shipment[]) {
+  const costed = rows.filter(hasCosts);
+  const revenue = costed.reduce((a, s) => a + shipmentRevenue(s), 0);
+  const costs = costed.reduce((a, s) => a + shipmentCost(s), 0);
+  const group = (key: (s: Shipment) => string): ProfitGroup => {
+    const m = new Map<string, { count: number; revenue: number; costs: number }>();
+    for (const s of costed) {
+      const k = key(s) || "—";
+      const g = m.get(k) ?? { count: 0, revenue: 0, costs: 0 };
+      g.count += 1; g.revenue += shipmentRevenue(s); g.costs += shipmentCost(s);
+      m.set(k, g);
+    }
+    return [...m.entries()];
+  };
+  return { costed: costed.length, missing: rows.length - costed.length, revenue, costs, profit: revenue - costs, margin: revenue ? ((revenue - costs) / revenue) * 100 : 0, group };
+}
+
+const monthName = (k: string) => (/^\d{4}-\d{2}$/.test(k) ? new Date(k + "-01T00:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : k);
+const countryOfShipment = (s: Shipment) => s.destination.split(",").pop()?.trim() || s.destination;
 
 /** Builds the branded, print-ready report page. "Save as PDF" in the print dialog gives a PDF. */
 function buildReportHtml(opts: {
   rows: Shipment[]; from: string; to: string; preparedBy: string; filters: string[];
   byMonth: ReportGroup; byService: ReportGroup; byDestination: ReportGroup; byStatus: ReportGroup;
+  includeProfit?: boolean;
 }) {
   const { rows, from, to, preparedBy } = opts;
   const naira = (n: number) => "₦" + (n || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -1258,6 +1339,24 @@ function buildReportHtml(opts: {
 <div class="grid2"><div class="avoid">${group("By service", "Service", opts.byService)}</div><div class="avoid">${group("By status", "Status", opts.byStatus)}</div></div>
 <div class="avoid">${group("By destination country", "Country", opts.byDestination)}</div>
 
+${opts.includeProfit ? (() => {
+  const ps = profitSummary(rows);
+  const pg = (title: string, label: string, data: ProfitGroup) => `
+    <h3>${esc(title)}</h3>
+    <table><thead><tr><th>${esc(label)}</th><th class="r">Shipments</th><th class="r">Revenue</th><th class="r">Costs</th><th class="r">Profit</th><th class="r">Margin</th></tr></thead>
+    <tbody>${data.map(([k, g]) => `<tr><td>${esc(k)}</td><td class="r">${g.count}</td><td class="r">${naira(g.revenue)}</td><td class="r">${naira(g.costs)}</td><td class="r ${g.revenue - g.costs >= 0 ? "green" : "red"}">${naira(g.revenue - g.costs)}</td><td class="r">${g.revenue ? Math.round(((g.revenue - g.costs) / g.revenue) * 100) : 0}%</td></tr>`).join("") || `<tr><td colspan="6" class="muted">No shipments with costs entered.</td></tr>`}</tbody></table>`;
+  return `<h2>Costs &amp; profit</h2>
+<div class="kpis">
+  <div class="kpi"><b>${naira(ps.revenue)}</b><span>Revenue</span></div>
+  <div class="kpi"><b class="red">${naira(ps.costs)}</b><span>Costs</span></div>
+  <div class="kpi"><b class="${ps.profit >= 0 ? "green" : "red"}">${naira(ps.profit)}</b><span>Profit</span></div>
+  <div class="kpi"><b>${ps.margin.toFixed(1)}%</b><span>Margin</span></div>
+</div>
+<p class="summary">Based on ${ps.costed} shipment${ps.costed === 1 ? "" : "s"} with costs entered.${ps.missing ? ` <b>${ps.missing}</b> shipment${ps.missing === 1 ? " has" : "s have"} no costs entered and ${ps.missing === 1 ? "is" : "are"} left out of these figures.` : ""} Revenue is the amount paid, or the invoice estimate where unpaid.</p>
+<div class="avoid">${pg("Profit by month", "Month", ps.group((s) => (s.createdAt || "").slice(0, 7)).sort((a, b) => a[0].localeCompare(b[0])).map(([k, g]) => [monthName(k), g]))}</div>
+<div class="grid2"><div class="avoid">${pg("Profit by service", "Service", ps.group((s) => s.service))}</div><div class="avoid">${pg("Profit by destination", "Country", ps.group(countryOfShipment).sort((a, b) => b[1].revenue - b[1].costs - (a[1].revenue - a[1].costs)))}</div></div>`;
+})() : ""}
+
 <h2>Outstanding payments</h2>
 <table><thead><tr><th>Reference</th><th>Client</th><th>Destination</th><th>Registered</th><th class="r">Days open</th><th class="r">Amount due</th></tr></thead><tbody>
 ${unpaid.map((s) => `<tr><td>${esc(s.ref)}</td><td>${esc(s.clientName)}<div class="muted">${esc(s.clientEmail)}</div></td><td>${esc(s.destination)}</td><td>${esc(day((s.createdAt || "").slice(0, 10)))}</td><td class="r">${s.createdAt ? Math.max(0, Math.floor((now - new Date(s.createdAt).getTime()) / 86400000)) : ""}</td><td class="r">${naira(s.estimatedPrice)}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">No outstanding payments. 🎉</td></tr>`}
@@ -1275,7 +1374,7 @@ ${rows.map((s) => `<tr><td>${esc(s.ref)}</td><td>${esc(day((s.createdAt || "").s
   return html;
 }
 
-function ReportsView({ shipments, preparedBy }: { shipments: Shipment[]; preparedBy: string }) {
+function ReportsView({ shipments, preparedBy, showProfit = false }: { shipments: Shipment[]; preparedBy: string; showProfit?: boolean }) {
   const today = new Date().toISOString().slice(0, 10);
   const monthStart = today.slice(0, 8) + "01";
   const [from, setFrom] = useState(monthStart);
@@ -1334,12 +1433,18 @@ function ReportsView({ shipments, preparedBy }: { shipments: Shipment[]; prepare
 
   const download = () => {
     const csv = toCsv([
-      ["Reference", "Date", "Client", "Email", "Phone", "Origin", "Destination", "Service", "Weight (kg)", "Quantity", "Status", "Estimated price (NGN)", "Payment", "Amount paid (NGN)", "Paid on", "Payment method"],
+      ["Reference", "Date", "Client", "Email", "Phone", "Origin", "Destination", "Service", "Weight (kg)", "Quantity", "Status", "Estimated price (NGN)", "Payment", "Amount paid (NGN)", "Paid on", "Payment method",
+        ...(showProfit ? ["Revenue (NGN)", "Costs (NGN)", "Profit (NGN)", "Cost details"] : [])],
       ...rows.map((s) => [
         s.ref, (s.createdAt || "").slice(0, 10), s.clientName, s.clientEmail, s.clientPhone, s.origin, s.destination, s.service,
         s.weight, s.quantity, s.status, Math.round(s.estimatedPrice || 0),
         s.payment?.status === "paid" ? "Paid" : "Unpaid", s.payment ? Math.round(s.payment.amount) : "",
         s.payment?.paidAt ? s.payment.paidAt.slice(0, 10) : "", s.payment?.method ?? "",
+        ...(showProfit
+          ? hasCosts(s)
+            ? [Math.round(shipmentRevenue(s)), shipmentCost(s), Math.round(shipmentRevenue(s) - shipmentCost(s)), (s.costs ?? []).map((c) => `${c.label}: ${c.amount}`).join("; ")]
+            : [Math.round(shipmentRevenue(s)), "", "", "Costs not entered"]
+          : []),
       ]),
     ]);
     const url = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
@@ -1395,7 +1500,7 @@ function ReportsView({ shipments, preparedBy }: { shipments: Shipment[]; prepare
           <button onClick={() => { setFrom(""); setTo(""); }} className="border border-[#d4cbbf] bg-white px-3 py-2 hover:border-[#C9A84C]">All time</button>
         </div>
         <div className="flex gap-2 ml-auto">
-          <button onClick={() => setPreview(buildReportHtml({ rows, from, to, preparedBy, filters: activeFilters, byMonth, byService, byDestination, byStatus }))} className="btn-gold px-5 py-2.5 text-sm rounded-sm">👁 Preview Report</button>
+          <button onClick={() => setPreview(buildReportHtml({ rows, from, to, preparedBy, filters: activeFilters, byMonth, byService, byDestination, byStatus, includeProfit: showProfit }))} className="btn-gold px-5 py-2.5 text-sm rounded-sm">👁 Preview Report</button>
           <button onClick={download} disabled={rows.length === 0} className="border border-[#0B1929] text-[#0B1929] bg-white px-5 py-2.5 text-sm rounded-sm disabled:opacity-50">⬇ Excel (CSV)</button>
         </div>
       </div>
@@ -1454,6 +1559,53 @@ function ReportsView({ shipments, preparedBy }: { shipments: Shipment[]; prepare
           </div>
         ))}
       </div>
+
+      {showProfit && (() => {
+        const ps = profitSummary(rows);
+        const months = ps.group((s) => (s.createdAt || "").slice(0, 7)).sort((a, b) => a[0].localeCompare(b[0]));
+        return (
+          <div className="bg-white border border-[#d4cbbf] mb-6">
+            <div className="px-5 py-3 border-b border-[#d4cbbf] flex flex-wrap justify-between gap-2">
+              <span className="text-[#C9A84C] text-xs tracking-widest uppercase">Costs &amp; profit <span className="text-[#4a5568] normal-case tracking-normal">· 🔒 owners only</span></span>
+              {ps.missing > 0 && <span className="text-xs text-[#9a7b2e]">{ps.missing} shipment{ps.missing === 1 ? " has" : "s have"} no costs entered and {ps.missing === 1 ? "is" : "are"} left out</span>}
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 p-5">
+              {[
+                { label: "Revenue", value: fmt(ps.revenue), color: "text-[#0B1929]" },
+                { label: "Costs", value: fmt(ps.costs), color: "text-red-600" },
+                { label: "Profit", value: fmt(ps.profit), color: ps.profit >= 0 ? "text-green-700" : "text-red-600" },
+                { label: "Margin", value: `${ps.margin.toFixed(1)}%`, color: "text-[#0B1929]" },
+              ].map((k) => (
+                <div key={k.label} className="border border-[#d4cbbf] p-4">
+                  <div className={`serif text-2xl font-bold mb-1 ${k.color}`}>{k.value}</div>
+                  <div className="text-[#4a5568] text-xs tracking-wide uppercase">{k.label}</div>
+                </div>
+              ))}
+            </div>
+            {months.length > 0 && (
+              <table className="w-full text-sm">
+                <thead><tr className="text-left text-[#4a5568] text-xs">
+                  <th className="px-5 py-2 font-medium">Month</th><th className="px-3 py-2 font-medium text-right">Shipments</th>
+                  <th className="px-3 py-2 font-medium text-right">Revenue</th><th className="px-3 py-2 font-medium text-right">Costs</th>
+                  <th className="px-3 py-2 font-medium text-right">Profit</th><th className="px-5 py-2 font-medium text-right">Margin</th>
+                </tr></thead>
+                <tbody>
+                  {months.map(([k, g]) => (
+                    <tr key={k} className="border-t border-[#f0ebe3]">
+                      <td className="px-5 py-2">{monthName(k)}</td>
+                      <td className="px-3 py-2 text-right mono">{g.count}</td>
+                      <td className="px-3 py-2 text-right mono">{fmt(g.revenue)}</td>
+                      <td className="px-3 py-2 text-right mono text-red-600">{fmt(g.costs)}</td>
+                      <td className={`px-3 py-2 text-right mono ${g.revenue - g.costs >= 0 ? "text-green-700" : "text-red-600"}`}>{fmt(g.revenue - g.costs)}</td>
+                      <td className="px-5 py-2 text-right mono">{g.revenue ? Math.round(((g.revenue - g.costs) / g.revenue) * 100) : 0}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        );
+      })()}
 
       <div className="grid md:grid-cols-2 gap-6">
         <Table title="By month" data={byMonth} />
@@ -2065,7 +2217,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
           </div>
         )}
 
-        {tab === "reports" && <ReportsView shipments={shipments} preparedBy={me.name} />}
+        {tab === "reports" && <ReportsView shipments={shipments} preparedBy={me.name} showProfit={me.role === "owner"} />}
 
         {tab === "rates" && (
           <div className="bg-white border border-[#d4cbbf] p-8">

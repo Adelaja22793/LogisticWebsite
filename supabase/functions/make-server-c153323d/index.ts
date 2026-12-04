@@ -92,10 +92,28 @@ type Shipment = {
   packages?: ShipmentPackage[];
   payment?: ShipmentPayment;
   delivery?: ShipmentDelivery;
+  /** What the shipment cost us. Owner-only: stripped for staff and never sent to customers. */
+  costs?: ShipmentCost[];
   createdBy?: string;
   updatedBy?: string;
   updatedAt?: string;
 };
+
+type ShipmentCost = { label: string; amount: number };
+
+function sanitizeCosts(v: unknown): ShipmentCost[] {
+  if (!Array.isArray(v)) return [];
+  return v.slice(0, 30)
+    .map((x: any) => ({ label: str(x?.label, 80), amount: Math.max(0, Math.round(num(x?.amount))) }))
+    .filter((x) => x.label && x.amount > 0);
+}
+
+/** Staff see shipments without costs; owners see everything. */
+function staffView(c: any, s: Shipment): Shipment {
+  if (c.get("session")?.role === "owner") return s;
+  const { costs: _costs, ...rest } = s;
+  return rest;
+}
 
 /** Proof of delivery. The photo and signature images live separately under "pod:<REF>". */
 type ShipmentDelivery = {
@@ -404,7 +422,7 @@ app.post(`${P}/invoice-lookup`, async (c) => {
     if (!s || !email || !s.clientEmail || s.clientEmail.trim().toLowerCase() !== email) {
       return c.json({ error: "Not found" }, 404);
     }
-    return c.json({ shipment: s });
+    return c.json({ shipment: clientShipmentView(s) });
   } catch (e) {
     console.log("POST /invoice-lookup failed:", e);
     return c.json({ error: "Could not look up shipment" }, 500);
@@ -977,7 +995,7 @@ async function clientEnquiries(email: string): Promise<Enquiry[]> {
 
 /** What a client may see about their own shipment (no staff names or internal fields). */
 function clientShipmentView(s: Shipment) {
-  const { createdBy: _c, updatedBy: _u, updatedAt: _ua, ...rest } = s;
+  const { createdBy: _c, updatedBy: _u, updatedAt: _ua, costs: _costs, ...rest } = s;
   if (rest.payment) {
     const { recordedBy: _r, ...pay } = rest.payment;
     return { ...rest, payment: pay };
@@ -1365,7 +1383,7 @@ app.get(`${P}/admin/shipments`, async (c) => {
   try {
     const list: Shipment[] = await kv.getByPrefix("shipment:");
     list.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
-    return c.json({ shipments: list });
+    return c.json({ shipments: list.map((s) => staffView(c, s)) });
   } catch (e) {
     console.log("GET /admin/shipments failed:", e);
     return c.json({ error: "Could not load shipments" }, 500);
@@ -1481,7 +1499,7 @@ app.post(`${P}/admin/shipments`, async (c) => {
     await kv.set(shipmentKey(ref), shipment);
     // Email the customer unless staff ticked it off.
     const notified = b.notifyClient === false ? null : await sendShipmentUpdateEmail(shipment, "registered");
-    return c.json({ shipment, notified }, 201);
+    return c.json({ shipment: staffView(c, shipment), notified }, 201);
   } catch (e) {
     console.log("POST /admin/shipments failed:", e);
     return c.json({ error: "Could not register shipment" }, 500);
@@ -1513,6 +1531,11 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
       };
     }
     if (b.clearPayment === true) delete updated.payment;
+    if (b.costs !== undefined) {
+      if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can record shipment costs." }, 403);
+      const costs = sanitizeCosts(b.costs);
+      if (costs.length) updated.costs = costs; else delete updated.costs;
+    }
     // Proof of delivery: { receivedBy, note, photo?, signature? } to record, null to remove.
     if (b.delivery === null) {
       delete updated.delivery;
@@ -1540,7 +1563,7 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
     const changed = updated.status !== existing.status || updated.location !== existing.location || updated.eta !== existing.eta
       || (!!updated.delivery && !existing.delivery);
     const notified = changed && b.notifyClient !== false ? await sendShipmentUpdateEmail(updated, "update") : null;
-    return c.json({ shipment: updated, notified });
+    return c.json({ shipment: staffView(c, updated), notified });
   } catch (e) {
     console.log("PUT /admin/shipments failed:", e);
     return c.json({ error: "Could not update shipment" }, 500);
