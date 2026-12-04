@@ -481,7 +481,7 @@ export async function startPayment(ref: string, email: string, extras: InvoiceEx
   return request<PaymentStart>("/payments/initialize", {
     method: "POST",
     body: JSON.stringify({ ref: ref.trim().toUpperCase(), email: email.trim(), extras, returnUrl }),
-  });
+  }, false, true); // sends the portal sign-in, if any, so signed-in customers can pay without an email on file
 }
 
 export type PaymentResult = {

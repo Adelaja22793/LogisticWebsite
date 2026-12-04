@@ -863,9 +863,15 @@ app.post(`${P}/payments/initialize`, async (c) => {
     const ref = str(b.ref, 40);
     const email = str(b.email, 200).toLowerCase();
     const s: Shipment | undefined = ref ? await kv.get(shipmentKey(ref)) : undefined;
-    if (!s || !email || !s.clientEmail || s.clientEmail.trim().toLowerCase() !== email) {
+    // A customer signed in to the portal has already proved the shipment is theirs, so they can pay
+    // with any email (Paystack needs one for the receipt). Everyone else needs the email on the shipment.
+    const clientId = await verifyClientToken(c.req.header("X-Client-Token"));
+    const signedIn = !!(s && clientId && matchesClient(clientId, s.clientEmail, s.clientPhone));
+    const onFile = (s?.clientEmail || "").trim().toLowerCase();
+    if (!s || !email || (!signedIn && onFile !== email)) {
       return c.json({ error: "We couldn't find a shipment with that reference and email." }, 404);
     }
+    if (!EMAIL_RE.test(email)) return c.json({ error: "Please enter a valid email address for your receipt." }, 400);
     if (s.payment?.status === "paid") return c.json({ error: "This shipment has already been paid. Thank you!" }, 409);
     if (!(s.estimatedPrice > 0)) {
       return c.json({ error: "This shipment doesn't have a price yet. Please contact our office for your invoice." }, 400);
@@ -889,11 +895,16 @@ app.post(`${P}/payments/initialize`, async (c) => {
       extras, status: "pending", createdAt: new Date().toISOString(),
     };
     await kv.set(paymentKey(reference), record);
+    // Keep the email for invoices and updates when the shipment didn't have one.
+    if (!onFile) {
+      await kv.set(shipmentKey(s.ref), { ...s, clientEmail: email });
+      await logEvent({ by: "customer", byName: s.clientName || "Customer", area: "shipment", target: s.ref, action: "Customer added an email when paying", details: [`Email: ${email}`] });
+    }
 
     const init = await paystack("/transaction/initialize", {
       method: "POST",
       body: JSON.stringify({
-        email: s.clientEmail.trim(),
+        email,
         amount: record.amountKobo,
         currency: "NGN",
         reference,

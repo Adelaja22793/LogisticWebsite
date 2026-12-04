@@ -366,12 +366,9 @@ export default function ClientPortal({
   const firstName = (profile.name || "").split(" ")[0];
   const phoneShown = prettyPhone(data.phone || profile.phone);
   const prefill = { name: profile.name, email, phone: phoneShown };
-  // Online payment and invoices use the email saved on that shipment (Paystack needs one).
+  // Payment uses the email saved on that shipment; if there is none, the payment screen asks for one.
   const shipEmail = (s: Shipment) => (s.clientEmail || "").trim() || email;
-  const pay = (s: Shipment) => {
-    if (!shipEmail(s)) { setErr(`To pay ${s.ref} online, our team needs an email address on the shipment. Please contact our office, or pay by transfer or cash.`); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
-    onPay(s, shipEmail(s));
-  };
+  const pay = (s: Shipment) => onPay(s, shipEmail(s));
   const invoice = (s: Shipment) => onInvoice(s, shipEmail(s));
 
   const signOut = () => { clientLogout(); setSignedIn(false); setData(null); setTab("dashboard"); };

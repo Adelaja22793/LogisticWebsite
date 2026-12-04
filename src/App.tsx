@@ -1210,8 +1210,14 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
     setExtras((prev) => prev.includes(v) ? prev.filter((e) => e !== v) : [...prev, v]);
   };
 
+  // Opened from the client portal for a shipment with no email on file: ask for one (Paystack sends the receipt there).
+  const needsEmail = !!preset && !preset.email;
   const payNow = async () => {
     if (!shipment || paid || paying) return;
+    if (needsEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput.trim())) {
+      setPayErr("Please enter your email address. Paystack sends your receipt there.");
+      return;
+    }
     setPaying(true);
     setPayErr("");
     try {
@@ -1252,6 +1258,16 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
         ["VAT (7.5%)", vat],
       ]
     : [];
+
+  const payEmailBox = (
+    <div className="mb-4">
+      <label htmlFor="pay-email" className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Email for your receipt</label>
+      <input id="pay-email" type="email" inputMode="email" autoComplete="email" value={emailInput}
+        onChange={(e) => { setEmailInput(e.target.value); setPayErr(""); }}
+        placeholder="you@example.com" className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" />
+      <p className="text-[11px] text-[#4a5568] mt-1">Paystack needs an email to send your payment receipt. We'll also use it for your invoices.</p>
+    </div>
+  );
 
   if (generated && shipment) return (
     <ModalWrapper onClose={onClose} title="Invoice">
@@ -1333,6 +1349,7 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
           <span className={`text-xs font-semibold tracking-wide ${paid ? "text-green-400" : "text-[#C9A84C]"}`}>{paid ? "PAID" : "UNPAID"}</span>
         </div>
       </div>
+      {needsEmail && !paid && hasPrice && payEmailBox}
       {payErr && <p className="text-red-500 text-xs mb-3">{payErr}</p>}
       <div className="flex gap-3">
         <button onClick={() => window.print()} className="flex-1 border border-[#0B1929] text-[#0B1929] py-2.5 text-sm font-medium hover:bg-[#0B1929] hover:text-white transition-colors">
@@ -1463,6 +1480,7 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
               This shipment doesn't have a price yet. Please contact our office for your invoice.
             </div>
           )}
+          {needsEmail && !paid && hasPrice && payEmailBox}
           {payErr && <p className="text-red-500 text-xs mb-3">{payErr}</p>}
 
           {mode === "pay" && !paid && hasPrice ? (
