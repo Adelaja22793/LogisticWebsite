@@ -50,6 +50,7 @@ import {
   setEnquiryStatus,
   deleteEnquiry,
 } from "./adminStore";
+import AdminShell, { type IconName, type ShellNavItem } from "./AdminShell";
 import { useSiteContact, setSiteContact, getSiteContact, type SiteContact } from "./siteContact";
 import { waNumber, whatsAppLink, whatsAppText } from "./whatsapp";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry, rateForCountry, parsePlace } from "./shippingData";
@@ -2681,6 +2682,7 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
 
 // ─── Admin Panel ──────────────────────────────────────────────────────────────
 
+type NavItem = ShellNavItem & { id: Tab; icon: IconName };
 type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "reports" | "staff" | "activity" | "contact";
 
 export default function AdminPanel({ onExit }: { onExit: () => void }) {
@@ -2713,49 +2715,37 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
 
   if (!authed || !me) return <Login onLogin={() => { setMe(currentUser()); setAuthed(true); }} />;
 
-  const tabs: { id: Tab; label: string; icon: string }[] = [
-    { id: "dashboard", label: "Dashboard", icon: "📊" },
-    { id: "register", label: "Register Shipment", icon: "➕" },
-    { id: "shipments", label: "All Shipments", icon: "📦" },
-    { id: "enquiries", label: newEnquiries > 0 ? `Enquiries (${newEnquiries})` : "Enquiries", icon: "✉️" },
-    { id: "rates", label: "Shipping Rates", icon: "💲" },
-    { id: "reports", label: "Reports", icon: "📈" },
-    { id: "contact", label: "Website Details", icon: "☎️" },
-    ...(me.role === "owner" ? [{ id: "staff" as Tab, label: "Staff Accounts", icon: "👥" }, { id: "activity" as Tab, label: "Activity Log", icon: "🕘" }] : []),
+  const isOwner = me.role === "owner";
+  const groups: { title: string; items: NavItem[] }[] = [
+    { title: "Operations", items: [
+      { id: "dashboard", label: "Dashboard", icon: "dashboard" },
+      { id: "register", label: "Register Shipment", icon: "plus" },
+      { id: "shipments", label: "All Shipments", icon: "package", count: shipments.length || undefined },
+      { id: "enquiries", label: "Enquiries", icon: "inbox", badge: newEnquiries || undefined },
+    ] },
+    { title: "Business", items: [
+      { id: "rates", label: "Shipping Rates", icon: "tag" },
+      { id: "reports", label: "Reports", icon: "chart" },
+    ] },
+    { title: "Settings", items: [
+      { id: "contact", label: "Website Details", icon: "globe" },
+      ...(isOwner ? [{ id: "staff" as Tab, label: "Staff Accounts", icon: "users" as IconName }, { id: "activity" as Tab, label: "Activity Log", icon: "history" as IconName }] : []),
+    ] },
   ];
+  const current = groups.flatMap((g) => g.items).find((i) => i.id === tab);
 
   return (
-    <div className="min-h-screen bg-[#F5F0E8]">
-      <div className="bg-[#0B1929] px-6 py-4 flex items-center justify-between">
-        <div className="flex items-center gap-4">
-          <div className="w-8 h-8 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] font-bold text-sm" style={{ clipPath: "polygon(50% 0%,100% 25%,100% 75%,50% 100%,0% 75%,0% 25%)" }}>H</div>
-          <div>
-            <div className="text-white text-sm font-semibold">Hamsy-G Admin Portal</div>
-            <div className="text-[#C9A84C] text-xs">Staff access only</div>
-          </div>
-        </div>
-        <div className="flex items-center gap-4">
-          <div className="text-right hidden sm:block">
-            <div className="text-white text-xs font-medium">{me.name}</div>
-            <div className="text-white/40 text-[11px] mono">{me.username} · {me.role}</div>
-          </div>
-          {me.username !== "admin" && (
-            <button onClick={() => setChangingPw(true)} className="text-white/50 text-xs hover:text-white transition-colors">Change Password</button>
-          )}
-          <button onClick={onExit} className="text-white/50 text-xs hover:text-white transition-colors">← Back to Website</button>
-          <button onClick={handleLogout} className="text-xs border border-white/20 text-white/70 px-3 py-1.5 hover:bg-white/10 transition-colors">Sign Out</button>
-        </div>
-      </div>
-
-      <div className="bg-white border-b border-[#d4cbbf] px-6 flex gap-0 overflow-x-auto">
-        {tabs.map((t) => (
-          <button key={t.id} onClick={() => setTab(t.id)} className={`px-5 py-3.5 text-sm font-medium whitespace-nowrap transition-colors border-b-2 ${tab === t.id ? "border-[#C9A84C] text-[#0B1929]" : "border-transparent text-[#4a5568] hover:text-[#0B1929]"}`}>
-            <span className="mr-1.5">{t.icon}</span>{t.label}
-          </button>
-        ))}
-      </div>
-
-      <div className="max-w-6xl mx-auto px-6 py-8">
+    <AdminShell
+      me={me}
+      groups={groups}
+      tab={tab}
+      title={current?.label ?? ""}
+      onTab={setTab}
+      onExit={onExit}
+      onLogout={handleLogout}
+      onChangePassword={me.username !== "admin" ? () => setChangingPw(true) : undefined}
+    >
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
         {loadErr && (
           <div className="bg-red-50 border border-red-200 text-red-600 text-sm px-4 py-3 mb-6 flex items-center justify-between gap-4">
             <span>{loadErr}</span>
@@ -2786,14 +2776,17 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
               ) : (
                 <div className="space-y-3">
                   {shipments.slice(0, 6).map((s) => (
-                    <div key={s.ref} className="flex items-center justify-between border-b border-[#d4cbbf]/50 pb-3 gap-4">
-                      <span className="mono text-[#C9A84C] text-sm font-medium flex-shrink-0">{s.ref}</span>
-                      <span className="text-[#0B1929] text-sm flex-1 min-w-0 truncate">{s.clientName}</span>
+                    <div key={s.ref} className="border-b border-[#d4cbbf]/50 pb-3 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 items-center md:flex md:justify-between">
+                      <div className="min-w-0 md:flex md:items-center md:gap-4 md:flex-1">
+                        <span className="mono text-[#C9A84C] text-sm font-medium block md:inline flex-shrink-0">{s.ref}</span>
+                        <span className="text-[#0B1929] text-sm block md:inline truncate">{s.clientName}</span>
+                      </div>
                       <span className="text-[#4a5568] text-xs hidden md:block">{s.origin} → {s.destination}</span>
-                      {s.estimatedPrice > 0 && <span className="mono text-[#C9A84C] text-xs font-semibold">{fmt(s.estimatedPrice)}</span>}
-                      <span className={`text-xs px-2 py-1 rounded-sm flex-shrink-0 ${s.status === "Delivered" ? "bg-green-100 text-green-700" : s.status === "On Hold" ? "bg-red-100 text-red-700" : "bg-[#F5F0E8] text-[#4a5568]"}`}>
+                      {s.estimatedPrice > 0 && <span className="mono text-[#C9A84C] text-xs font-semibold hidden md:block">{fmt(s.estimatedPrice)}</span>}
+                      <span className={`text-xs px-2 py-1 rounded-sm flex-shrink-0 justify-self-end text-right ${s.status === "Delivered" ? "bg-green-100 text-green-700" : s.status === "On Hold" ? "bg-red-100 text-red-700" : "bg-[#F5F0E8] text-[#4a5568]"}`}>
                         {s.status}
                       </span>
+                      {s.estimatedPrice > 0 && <span className="mono text-[#C9A84C] text-xs font-semibold md:hidden col-span-2">{s.destination} · {fmt(s.estimatedPrice)}</span>}
                     </div>
                   ))}
                 </div>
@@ -2870,6 +2863,6 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
         )}
       </div>
       {changingPw && <ChangePasswordModal onClose={() => setChangingPw(false)} />}
-    </div>
+    </AdminShell>
   );
 }
