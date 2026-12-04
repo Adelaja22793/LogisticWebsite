@@ -137,6 +137,8 @@ type Shipment = {
   estimatedPrice: number;
   /** VAT % already included in estimatedPrice when it was worked out (missing = 7.5). */
   vatPercent?: number;
+  /** Doorstep delivery charge (₦, before VAT) included in estimatedPrice; shown as its own invoice line. */
+  doorCharge?: number;
   packages?: ShipmentPackage[];
   payment?: ShipmentPayment;
   delivery?: ShipmentDelivery;
@@ -395,7 +397,8 @@ type Enquiry = {
 
 const enquiryKey = (id: string) => `enquiry:${id}`;
 
-type ShippingRate = { id: string; route: string; air: number; sea: number; minKg: number };
+// door: extra ₦ per chargeable kg for doorstep delivery at the destination (0 = no charge).
+type ShippingRate = { id: string; route: string; air: number; sea: number; minKg: number; door?: number };
 
 const DEFAULT_RATES: ShippingRate[] = [
   { id: "uk", route: "Nigeria → UK", air: 14000, sea: 3500, minKg: 5 },
@@ -2064,6 +2067,7 @@ app.post(`${P}/admin/shipments`, async (c) => {
       steps: STEP_LABELS.map((label, i) => ({ label, done: i === 0, date: i === 0 ? todayLabel() : "—" })),
       estimatedPrice: num(b.estimatedPrice),
       vatPercent: asVat(b.vatPercent) ?? await getVatPercent(),
+      ...(num(b.doorCharge) > 0 && { doorCharge: Math.round(num(b.doorCharge) * 100) / 100 }),
       createdBy: who(c),
     };
     await kv.set(shipmentKey(ref), shipment);
@@ -2332,6 +2336,7 @@ app.put(`${P}/admin/rates`, async (c) => {
       air: num(r?.air),
       sea: num(r?.sea),
       minKg: num(r?.minKg),
+      door: num(r?.door),
     }));
     const before: ShippingRate[] = await getRates();
     await kv.set(RATES_KEY, rates);
@@ -2343,6 +2348,7 @@ app.put(`${P}/admin/rates`, async (c) => {
       else if (o.air !== r.air || o.sea !== r.sea || o.minKg !== r.minKg || o.route !== r.route) {
         rateChanges.push(`${r.route}: air ${fmtNaira(o.air)} → ${fmtNaira(r.air)}, sea ${fmtNaira(o.sea)} → ${fmtNaira(r.sea)}, min ${o.minKg} → ${r.minKg} kg`);
       }
+      if (o && (o.door || 0) !== (r.door || 0)) rateChanges.push(`${r.route}: doorstep ${fmtNaira(o.door || 0)}/kg → ${fmtNaira(r.door || 0)}/kg`);
       prev.delete(r.id);
     }
     for (const o of prev.values()) rateChanges.push(`Removed ${o.route}`);

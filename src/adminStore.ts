@@ -31,6 +31,8 @@ export type Shipment = {
   estimatedPrice: number;
   /** VAT % already included in estimatedPrice (missing = 7.5, from before VAT was editable). */
   vatPercent?: number;
+  /** Doorstep delivery charge (₦, before VAT) included in estimatedPrice. */
+  doorCharge?: number;
   createdBy?: string;
   updatedBy?: string;
   updatedAt?: string;
@@ -178,6 +180,8 @@ export type ShippingRate = {
   air: number; // price per kg NGN
   sea: number; // price per kg NGN
   minKg: number;
+  /** Extra ₦ per chargeable kg for doorstep delivery (0 or missing = free). */
+  door?: number;
 };
 
 // ─── HTTP plumbing ────────────────────────────────────────────────────────────

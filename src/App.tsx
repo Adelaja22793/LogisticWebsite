@@ -914,7 +914,12 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
   const rate = form.originCountry === "NG" ? matchRate(rates, form.destinationCountry) : undefined;
   const perKg = rate ? (form.service === "Air Freight" ? rate.air : rate.sea) : 0;
   const belowMin = rate ? chargeableKg > 0 && chargeableKg < rate.minKg : false;
-  const subtotal = Math.max(chargeableKg, rate?.minKg ?? 0) * perKg;
+  const billedKg = Math.max(chargeableKg, rate?.minKg ?? 0);
+  const freight = billedKg * perKg;
+  // Doorstep delivery adds the route's per-kg doorstep price (set in admin → Rates).
+  const doorPerKg = form.receiveBy === "door" ? rate?.door || 0 : 0;
+  const doorCharge = Math.round(billedKg * doorPerKg * 100) / 100;
+  const subtotal = freight + doorCharge;
   const vatPercent = useVatPercent();
   const vat = subtotal * vatPercent / 100;
   const total = subtotal + vat;
@@ -946,7 +951,7 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
           .join("\n"),
         totals: `${packages.length} package type${packages.length > 1 ? "s" : ""}, ${totalPieces} piece${totalPieces > 1 ? "s" : ""} · actual ${actualKg.toFixed(2)} kg · volumetric ${volKg.toFixed(2)} kg`,
         chargeableWeight: chargeableKg ? `${chargeableKg.toFixed(2)} kg` : "",
-        estimate: hasEstimate ? `${naira(total)} (${rate!.route}, ₦${perKg.toLocaleString("en-NG")}/kg${vatPercent > 0 ? ` incl. ${vatPercent}% VAT` : ""})` : "",
+        estimate: hasEstimate ? `${naira(total)} (${rate!.route}, ₦${perKg.toLocaleString("en-NG")}/kg${doorCharge > 0 ? ` + doorstep ₦${doorPerKg.toLocaleString("en-NG")}/kg` : ""}${vatPercent > 0 ? ` incl. ${vatPercent}% VAT` : ""})` : "",
         cargo: form.cargo,
         notes: extraNote.trim(),
         receiveBy: form.receiveBy === "door" ? "Doorstep delivery" : form.receiveBy === "pickup" ? "Office pick-up" : "",
@@ -1096,7 +1101,10 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
                   className={`text-left px-4 py-3 border rounded-sm ${form.receiveBy === v ? "border-[#C9A84C] bg-[#C9A84C]/10" : "border-[#d4cbbf] bg-white hover:border-[#C9A84C]"}`}
                 >
                   <div className="text-sm text-[#0B1929] font-medium">{t}</div>
-                  <div className="text-xs text-[#4a5568]">{d}</div>
+                  <div className="text-xs text-[#4a5568]">
+                    {d}
+                    {v === "door" && rate?.door ? <span className="text-[#9a7b2e] font-medium"> · +₦{rate.door.toLocaleString("en-NG")}/kg</span> : null}
+                  </div>
                 </button>
               ))}
             </div>
@@ -1121,12 +1129,14 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
           </div>
           {hasEstimate ? (
             <div className="border-t border-white/10 pt-4 space-y-1.5">
-              <div className="flex justify-between text-sm"><span className="text-white/50">Freight Subtotal</span><span className="text-white mono">{naira(subtotal)}</span></div>
+              <div className="flex justify-between text-sm"><span className="text-white/50">Freight</span><span className="text-white mono">{naira(freight)}</span></div>
+              {doorCharge > 0 && <div className="flex justify-between text-sm"><span className="text-white/50">Doorstep delivery ({naira(doorPerKg)}/kg)</span><span className="text-white mono">{naira(doorCharge)}</span></div>}
               <div className="flex justify-between text-sm"><span className="text-white/50">{vatLabel(vatPercent)}</span><span className="text-white mono">{naira(vat)}</span></div>
               <div className="flex justify-between text-base font-bold pt-2 border-t border-white/10">
                 <span className="text-white">Estimated Total</span>
                 <span className="text-[#C9A84C] mono text-lg">{naira(total)}</span>
               </div>
+              {doorCharge > 0 && <p className="text-[#C9A84C]/70 text-xs pt-1">Remote areas may cost more; we'll confirm the delivery price with you.</p>}
               {belowMin && <p className="text-[#C9A84C]/70 text-xs pt-1">Minimum charge of {rate!.minKg}kg applies on this route.</p>}
               {volKg > actualKg && <p className="text-[#C9A84C]/70 text-xs">⚠ Volumetric weight exceeds actual weight — price is based on dimensions.</p>}
             </div>
@@ -1240,8 +1250,10 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
   const totals = shipment ? packageTotals(shipmentPackages, shipment.service) : null;
   const chargeableKg = totals ? totals.chargeableKg : 0;
 
+  // Doorstep delivery is part of estimatedPrice; it's shown as its own line.
+  const doorCharge = shipment?.doorCharge || 0;
   const perKg = shipment && shipment.estimatedPrice > 0 && chargeableKg > 0
-    ? parseFloat(((shipment.estimatedPrice / (1 + (shipment.vatPercent ?? DEFAULT_VAT) / 100)) / chargeableKg).toFixed(4))
+    ? parseFloat(((shipment.estimatedPrice / (1 + (shipment.vatPercent ?? DEFAULT_VAT) / 100) - doorCharge) / chargeableKg).toFixed(4))
     : 0;
 
   // Same maths the server uses to decide the amount charged
@@ -1262,7 +1274,8 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
 
   const lineItems: [string, number][] = shipment
     ? [
-        [`${shipment.service} — ${chargeableKg.toFixed(2)}kg × ₦${perKg.toLocaleString("en-NG", { maximumFractionDigits: 2 })}/kg`, freightSubtotal],
+        [`${shipment.service} — ${chargeableKg.toFixed(2)}kg × ₦${perKg.toLocaleString("en-NG", { maximumFractionDigits: 2 })}/kg`, freightSubtotal - doorCharge],
+        ...(doorCharge > 0 ? [["Doorstep delivery", doorCharge] as [string, number]] : []),
         ...extraLines.map((l) => [l.label, l.amount] as [string, number]),
         ...(vatPct > 0 ? [[vatLabel(vatPct), vat] as [string, number]] : []),
       ]

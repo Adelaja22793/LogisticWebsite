@@ -96,14 +96,21 @@ function calcPrice(
   packages: ShipmentPackage[],
   service: "Air Freight" | "Sea Freight",
   rateRow: ShippingRate | undefined,
-  vatPercent: number
+  vatPercent: number,
+  door = false
 ) {
   const perKg = rateRow ? (service === "Air Freight" ? rateRow.air : rateRow.sea) : 0;
   const t = packageTotals(packages, service);
-  const subtotal = t.chargeableKg * perKg;
+  const freight = t.chargeableKg * perKg;
+  const doorPerKg = door ? rateRow?.door || 0 : 0;
+  const doorCharge = Math.round(t.chargeableKg * doorPerKg * 100) / 100;
+  const subtotal = freight + doorCharge;
   const vat = subtotal * vatPercent / 100;
   return {
     vatPercent,
+    freight,
+    doorPerKg,
+    doorCharge,
     pieces: t.pieces,
     actualKg: parseFloat(t.actualKg.toFixed(2)),
     volKg: parseFloat(t.volKg.toFixed(2)),
@@ -338,7 +345,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
   const originCities = getCitiesForCountry(form.originCountry);
   const destinationCities = getCitiesForCountry(form.destinationCountry);
   const vatNow = useVatPercent();
-  const pricing = calcPrice(packages, form.service, selectedRate, vatNow);
+  const pricing = calcPrice(packages, form.service, selectedRate, vatNow, form.receiveBy === "door");
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -364,6 +371,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
       location: form.location,
       estimatedPrice: pricing.total,
       vatPercent: pricing.vatPercent,
+      ...(pricing.doorCharge > 0 && { doorCharge: pricing.doorCharge }),
     }, notifyClient);
     setNotified(mail);
     if (fromEnquiry && fromEnquiry.status !== "handled") {
@@ -636,7 +644,8 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
         </div>
         <div className="border-t border-white/10 pt-4 space-y-1.5">
           {[
-            ["Freight Subtotal", fmt(pricing.subtotal)],
+            ["Freight", fmt(pricing.freight)],
+            ...(pricing.doorCharge > 0 ? [[`Doorstep delivery (${fmt(pricing.doorPerKg)}/kg)`, fmt(pricing.doorCharge)]] : []),
             [vatLabel(pricing.vatPercent), fmt(pricing.vat)],
           ].map(([l, v]) => (
             <div key={l as string} className="flex justify-between text-sm">
@@ -1784,7 +1793,7 @@ function RatesManager() {
   const [editing, setEditing] = useState<string | null>(null);
   const [editVals, setEditVals] = useState<Partial<ShippingRate>>({});
   const [adding, setAdding] = useState(false);
-  const [newRow, setNewRow] = useState({ route: "", air: "", sea: "", minKg: "5" });
+  const [newRow, setNewRow] = useState({ route: "", air: "", sea: "", minKg: "5", door: "" });
   const [saved, setSaved] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
@@ -1809,7 +1818,7 @@ function RatesManager() {
 
   const startEdit = (r: ShippingRate) => {
     setEditing(r.id);
-    setEditVals({ route: r.route, air: r.air, sea: r.sea, minKg: r.minKg });
+    setEditVals({ route: r.route, air: r.air, sea: r.sea, minKg: r.minKg, door: r.door ?? 0 });
   };
 
   const commitEdit = async (id: string) => {
@@ -1818,6 +1827,7 @@ function RatesManager() {
       air: parseFloat(String(editVals.air)) || 0,
       sea: parseFloat(String(editVals.sea)) || 0,
       minKg: parseFloat(String(editVals.minKg)) || 0,
+      door: parseFloat(String(editVals.door)) || 0,
     };
     const ok = await persist(rates.map((r) => (r.id === id ? { ...r, ...updated } : r)));
     if (!ok) return;
@@ -1836,10 +1846,11 @@ function RatesManager() {
         air: parseFloat(newRow.air) || 0,
         sea: parseFloat(newRow.sea) || 0,
         minKg: parseFloat(newRow.minKg) || 5,
+        door: parseFloat(newRow.door) || 0,
       },
     ]);
     if (!ok) return;
-    setNewRow({ route: "", air: "", sea: "", minKg: "5" });
+    setNewRow({ route: "", air: "", sea: "", minKg: "5", door: "" });
     setAdding(false);
   };
 
@@ -1859,7 +1870,7 @@ function RatesManager() {
 
       {/* Add row */}
       {adding && (
-        <form onSubmit={handleAdd} className="bg-white border border-[#C9A84C] p-5 mb-5 grid grid-cols-2 md:grid-cols-5 gap-3 items-end">
+        <form onSubmit={handleAdd} className="bg-white border border-[#C9A84C] p-5 mb-5 grid grid-cols-2 md:grid-cols-6 gap-3 items-end">
           <div className="md:col-span-2">
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Route</label>
             <input required value={newRow.route} onChange={(e) => setNewRow({ ...newRow, route: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="Nigeria → Country" />
@@ -1876,7 +1887,11 @@ function RatesManager() {
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Min. kg</label>
             <input type="number" value={newRow.minKg} onChange={(e) => setNewRow({ ...newRow, minKg: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" />
           </div>
-          <div className="md:col-span-5 flex gap-3">
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Doorstep (₦/kg)</label>
+            <input type="number" step="0.01" value={newRow.door} onChange={(e) => setNewRow({ ...newRow, door: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="0 = free" />
+          </div>
+          <div className="md:col-span-6 flex gap-3">
             <button type="submit" className="btn-gold px-6 py-2.5 text-sm rounded-sm">Add Route</button>
             <button type="button" onClick={() => setAdding(false)} className="btn-outline px-6 py-2.5 text-sm rounded-sm">Cancel</button>
           </div>
@@ -1884,10 +1899,10 @@ function RatesManager() {
       )}
 
       <div className="bg-white border border-[#d4cbbf] overflow-x-auto">
-        <table className="w-full min-w-[600px] text-sm">
+        <table className="w-full min-w-[760px] text-sm">
           <thead>
             <tr className="border-b border-[#d4cbbf] bg-[#F5F0E8]">
-              {["Route", "Air Freight (₦/kg)", "Sea Freight (₦/kg)", "Min. Weight (kg)", "Actions"].map((h) => (
+              {["Route", "Air Freight (₦/kg)", "Sea Freight (₦/kg)", "Min. Weight (kg)", "Doorstep extra (₦/kg)", "Actions"].map((h) => (
                 <th key={h} className="text-left text-[#4a5568] text-xs tracking-widest uppercase px-5 py-3 font-medium">{h}</th>
               ))}
             </tr>
@@ -1910,6 +1925,9 @@ function RatesManager() {
                       <input type="number" value={String(editVals.minKg ?? "")} onChange={(e) => setEditVals({ ...editVals, minKg: parseFloat(e.target.value) })} className="w-20 px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm mono" />
                     </td>
                     <td className="px-5 py-3">
+                      <input type="number" step="0.01" value={String(editVals.door ?? "")} onChange={(e) => setEditVals({ ...editVals, door: parseFloat(e.target.value) })} className="w-24 px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm mono" aria-label="Doorstep extra per kg" />
+                    </td>
+                    <td className="px-5 py-3">
                       <div className="flex gap-2">
                         <button onClick={() => commitEdit(r.id)} className="text-xs px-3 py-1.5 bg-green-500 text-white hover:bg-green-600 transition-colors">Save</button>
                         <button onClick={() => setEditing(null)} className="text-xs px-3 py-1.5 border border-[#d4cbbf] text-[#4a5568] hover:bg-[#F5F0E8] transition-colors">Cancel</button>
@@ -1922,6 +1940,7 @@ function RatesManager() {
                     <td className="px-5 py-3 mono text-[#C9A84C] font-semibold">₦{r.air.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                     <td className="px-5 py-3 mono text-[#C9A84C] font-semibold">₦{r.sea.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                     <td className="px-5 py-3 mono text-[#4a5568]">{r.minKg} kg</td>
+                    <td className="px-5 py-3 mono text-[#4a5568]">{r.door ? `₦${r.door.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "Free"}</td>
                     <td className="px-5 py-3">
                       <div className="flex gap-2">
                         <button onClick={() => startEdit(r)} className="text-xs px-3 py-1.5 bg-[#0B1929] text-white hover:bg-[#122138] transition-colors">Edit</button>
@@ -1944,7 +1963,7 @@ function RatesManager() {
       </div>
 
       <div className="mt-4 bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-3 text-xs text-[#4a5568]">
-        💡 <strong>Note:</strong> Rates are saved to the database as soon as you confirm an edit. The public Shipping Rates page will reflect your changes the next time it loads. Volumetric weight uses air divisor 5000, sea divisor 1000 (cm³ ÷ divisor = volumetric kg).
+        💡 <strong>Note:</strong> Rates are saved to the database as soon as you confirm an edit. The public Shipping Rates page will reflect your changes the next time it loads. Volumetric weight uses air divisor 5000, sea divisor 1000 (cm³ ÷ divisor = volumetric kg). <strong>Doorstep extra</strong> is added per chargeable kg (VAT on top) when the customer chooses doorstep delivery; leave it at 0 if delivery is free on that route.
       </div>
     </div>
   );
