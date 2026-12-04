@@ -44,7 +44,7 @@ import {
   setEnquiryStatus,
   deleteEnquiry,
 } from "./adminStore";
-import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
+import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry, rateForCountry, parsePlace } from "./shippingData";
 
 const STEP_LABELS = [
   "Shipment Received",
@@ -181,7 +181,34 @@ function Login({ onLogin }: { onLogin: () => void }) {
 
 // ─── New Shipment Form ────────────────────────────────────────────────────────
 
-function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
+/** Fills the Register Shipment form from a website enquiry. */
+function formFromEnquiry(e: SavedEnquiry) {
+  const from = parsePlace(e.details.origin);
+  const to = parsePlace(e.details.destination);
+  const notes = [e.details.cargo, e.details.notes && `Notes: ${e.details.notes}`].filter(Boolean).join("\n");
+  return {
+    clientName: e.name, clientEmail: e.email, clientPhone: e.phone,
+    ...(from && { originCountry: from.countryCode, originCity: from.city }),
+    ...(to && { destinationCountry: to.countryCode, destinationCity: to.city }),
+    service: (e.details.service === "Sea Freight" ? "Sea Freight" : "Air Freight") as Shipment["service"],
+    cargoDesc: notes,
+  };
+}
+
+function pkgRowsFromEnquiry(e: SavedEnquiry): PkgRow[] {
+  const list = e.packageList ?? [];
+  if (!list.length) return [newPkgRow(1)];
+  return list.map((p, i) => ({
+    id: i + 1, label: p.label || "", weight: p.weight ? String(p.weight) : "", quantity: String(p.quantity || 1),
+    l: p.dimensions?.l ? String(p.dimensions.l) : "", w: p.dimensions?.w ? String(p.dimensions.w) : "", h: p.dimensions?.h ? String(p.dimensions.h) : "",
+  }));
+}
+
+function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
+  onCreated: (s: Shipment) => void;
+  fromEnquiry?: SavedEnquiry | null;
+  onClearEnquiry?: () => void;
+}) {
   const [rates, setRates] = useState<ShippingRate[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [submitErr, setSubmitErr] = useState("");
@@ -190,7 +217,7 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
     loadRates()
       .then((r) => {
         setRates(r);
-        setForm((f) => (f.rateId ? f : { ...f, rateId: r[0]?.id ?? "" }));
+        setForm((f) => (f.rateId ? f : { ...f, rateId: rateForCountry(r, f.destinationCountry)?.id ?? r[0]?.id ?? "" }));
       })
       .catch((e) => setSubmitErr(e instanceof Error ? e.message : "Could not load rates."));
   }, []);
@@ -210,12 +237,12 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
     rateId: "",
   };
 
-  const [form, setForm] = useState(blank);
+  const [form, setForm] = useState(() => (fromEnquiry ? { ...blank, ...formFromEnquiry(fromEnquiry) } : blank));
   const [done, setDone] = useState<Shipment | null>(null);
   const [notifyClient, setNotifyClient] = useState(true);
   const [notified, setNotified] = useState<NotifyResult>(null);
   const [printDoc, setPrintDoc] = useState<"waybill" | "labels" | null>(null);
-  const [pkgs, setPkgs] = useState<PkgRow[]>([newPkgRow(1)]);
+  const [pkgs, setPkgs] = useState<PkgRow[]>(() => (fromEnquiry ? pkgRowsFromEnquiry(fromEnquiry) : [newPkgRow(1)]));
   const updatePkg = (id: number, patch: Partial<PkgRow>) => setPkgs((l) => l.map((p) => (p.id === id ? { ...p, ...patch } : p)));
   const addPkg = () => setPkgs((l) => (l.length >= 50 ? l : [...l, newPkgRow(Math.max(...l.map((p) => p.id)) + 1)]));
   const removePkg = (id: number) => setPkgs((l) => (l.length > 1 ? l.filter((p) => p.id !== id) : l));
@@ -249,6 +276,9 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
       estimatedPrice: pricing.total,
     }, notifyClient);
     setNotified(mail);
+    if (fromEnquiry && fromEnquiry.status !== "handled") {
+      await setEnquiryStatus(fromEnquiry.id, "handled").catch(() => { /* the shipment is saved; this is a nicety */ });
+    }
     setDone(s);
     onCreated(s);
     } catch (err) {
@@ -278,7 +308,8 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
         <button onClick={() => setPrintDoc("labels")} className="border border-[#C9A84C] text-[#0B1929] px-5 py-2.5 text-sm rounded-sm hover:bg-[#F5F0E8]">🏷 Print Labels</button>
       </div>
       {printDoc && <PrintDocsDialog shipment={done} initial={printDoc} onClose={() => setPrintDoc(null)} />}
-      <button onClick={() => { setDone(null); setForm({ ...blank, rateId: rates[0]?.id ?? "" }); setPkgs([newPkgRow(1)]); }} className="btn-gold px-6 py-2.5 text-sm rounded-sm">
+      {fromEnquiry && <p className="text-xs text-[#4a5568] mb-4">The enquiry from {fromEnquiry.name} has been marked as handled.</p>}
+      <button onClick={() => { setDone(null); onClearEnquiry?.(); setForm({ ...blank, rateId: rates[0]?.id ?? "" }); setPkgs([newPkgRow(1)]); }} className="btn-gold px-6 py-2.5 text-sm rounded-sm">
         Register Another
       </button>
     </div>
@@ -286,6 +317,15 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
 
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
+      {fromEnquiry && (
+        <div className="bg-[#C9A84C]/10 border border-[#C9A84C] px-4 py-3 text-sm flex flex-wrap items-center justify-between gap-3">
+          <span className="text-[#0B1929]">
+            Filled in from <strong>{fromEnquiry.name}</strong>'s enquiry of {fmtDateTime(fromEnquiry.createdAt)}. Check the details, choose the rate and register.
+            {fromEnquiry.details.estimate && <span className="block text-xs text-[#4a5568] mt-0.5">Estimate the customer saw: {fromEnquiry.details.estimate}</span>}
+          </span>
+          {onClearEnquiry && <button type="button" onClick={onClearEnquiry} className="text-xs text-[#4a5568] hover:underline">Start blank instead</button>}
+        </div>
+      )}
       {/* Client */}
       <div>
         <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3">Client Details</div>
@@ -2203,7 +2243,7 @@ function StaffManager({ me }: { me: StaffUser }) {
 
 // ─── Shipping Enquiries (from "Make an Enquiry") ─────────────────────────────
 
-function EnquiriesInbox({ onCount }: { onCount: (n: number) => void }) {
+function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void; onRegister?: (e: SavedEnquiry) => void }) {
   const [items, setItems] = useState<SavedEnquiry[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
@@ -2368,6 +2408,11 @@ function EnquiriesInbox({ onCount }: { onCount: (n: number) => void }) {
                     >
                       Reply by Email
                     </a>
+                    {onRegister && (
+                      <button onClick={() => onRegister(e)} className="text-xs px-3 py-1.5 border border-[#C9A84C] text-[#0B1929] hover:bg-[#F5F0E8]">
+                        📦 Register as Shipment
+                      </button>
+                    )}
                     <button disabled={busyId === e.id} onClick={() => act(e.id, () => setEnquiryStatus(e.id, isNew ? "handled" : "new"))} className="text-xs px-3 py-1.5 bg-[#0B1929] text-white disabled:opacity-60">
                       {isNew ? "Mark as Handled" : "Mark as New"}
                     </button>
@@ -2407,6 +2452,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
   const [changingPw, setChangingPw] = useState(false);
   const [newEnquiries, setNewEnquiries] = useState(0);
   const [tab, setTab] = useState<Tab>("dashboard");
+  const [fromEnquiry, setFromEnquiry] = useState<SavedEnquiry | null>(null);
   const [shipments, setShipments] = useState<Shipment[]>([]);
   const [loadErr, setLoadErr] = useState("");
 
@@ -2539,7 +2585,12 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
             <h1 className="serif text-3xl text-[#0B1929] mb-1">Register New Shipment</h1>
             <p className="text-[#4a5568] text-sm mb-8">Enter client and cargo details. Price is calculated live from the current shipping rates.</p>
             <div className="bg-white border border-[#d4cbbf] p-8">
-              <NewShipmentForm onCreated={() => refresh()} />
+              <NewShipmentForm
+                key={fromEnquiry?.id ?? "blank"}
+                fromEnquiry={fromEnquiry}
+                onClearEnquiry={() => setFromEnquiry(null)}
+                onCreated={() => refresh()}
+              />
             </div>
           </>
         )}
@@ -2558,7 +2609,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
 
         {tab === "enquiries" && (
           <div className="bg-white border border-[#d4cbbf] p-8">
-            <EnquiriesInbox onCount={setNewEnquiries} />
+            <EnquiriesInbox onCount={setNewEnquiries} onRegister={(e) => { setFromEnquiry(e); setTab("register"); window.scrollTo({ top: 0 }); }} />
           </div>
         )}
 
