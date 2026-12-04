@@ -11,6 +11,10 @@ import {
   requestClientCode,
   verifyClientCode,
   loginClientByRef,
+  loginClientByPassword,
+  registerClient,
+  setClientPassword,
+  ApiError,
   loadClientOverview,
   saveClientProfile,
   getPackages,
@@ -60,29 +64,160 @@ const label = "text-xs text-[#4a5568] uppercase tracking-wide block mb-1";
 // Set to true to bring back the email-code sign-in (needs a verified email domain in Resend).
 const EMAIL_LOGIN_ENABLED = false;
 
-function ClientLogin({ onSignedIn }: { onSignedIn: () => void }) {
-  const [method, setMethod] = useState<"phone" | "email">("phone");
+export type LoginMode = "signin" | "register";
+
+function ClientLogin({ onSignedIn, startWith = "signin" }: { onSignedIn: () => void; startWith?: LoginMode }) {
+  const [mode, setMode] = useState<LoginMode>(startWith);
+  const [method, setMethod] = useState<"password" | "phone" | "email">("password");
   return (
     <div className="max-w-md mx-auto bg-white border border-[#d4cbbf] p-6 sm:p-8">
-      <div className="divider" />
-      <h1 className="serif text-3xl text-[#0B1929] mb-2">Client Login</h1>
-      <p className="text-[#4a5568] text-sm mb-6">
-        Track all your shipments, view invoices and pay online. No password needed.
+      <div className="grid grid-cols-2 border-b border-[#d4cbbf] -mx-6 sm:-mx-8 -mt-6 sm:-mt-8 mb-6 text-sm font-medium">
+        {(["signin", "register"] as const).map((m) => (
+          <button key={m} type="button" onClick={() => setMode(m)} className={`py-3.5 ${mode === m ? "text-[#0B1929] border-b-2 border-[#C9A84C] -mb-px" : "text-[#4a5568] hover:text-[#0B1929]"}`}>
+            {m === "signin" ? "Sign In" : "Register"}
+          </button>
+        ))}
+      </div>
+      {mode === "register" ? (
+        <>
+          <h1 className="serif text-3xl text-[#0B1929] mb-2">Create an Account</h1>
+          <p className="text-[#4a5568] text-sm mb-6">Track your shipments, see invoices and pay online, all in one place.</p>
+          <RegisterForm onSignedIn={onSignedIn} onSignIn={() => setMode("signin")} />
+        </>
+      ) : (
+        <>
+          <h1 className="serif text-3xl text-[#0B1929] mb-2">Client Login</h1>
+          <p className="text-[#4a5568] text-sm mb-6">Track all your shipments, view invoices and pay online.</p>
+          <div className={`grid ${EMAIL_LOGIN_ENABLED ? "grid-cols-3" : "grid-cols-2"} border border-[#d4cbbf] mb-5 text-sm`}>
+            {(EMAIL_LOGIN_ENABLED ? (["password", "phone", "email"] as const) : (["password", "phone"] as const)).map((m) => (
+              <button key={m} type="button" onClick={() => setMethod(m)} className={`py-2 ${method === m ? "bg-[#0B1929] text-white" : "text-[#4a5568]"}`}>
+                {m === "password" ? "Password" : m === "phone" ? "Tracking number" : "Email code"}
+              </button>
+            ))}
+          </div>
+          {method === "password" ? <PasswordLogin onSignedIn={onSignedIn} onUseTracking={() => setMethod("phone")} />
+            : EMAIL_LOGIN_ENABLED && method === "email" ? <EmailLogin onSignedIn={onSignedIn} />
+            : <PhoneLogin onSignedIn={onSignedIn} />}
+          <p className="text-sm text-[#4a5568] mt-6 text-center">
+            New to Hamsy-G? <button type="button" onClick={() => setMode("register")} className="text-[#9a7b2e] font-medium underline">Create an account</button>
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+function PasswordInput({ id, value, onChange, autoComplete }: { id: string; value: string; onChange: (v: string) => void; autoComplete: string }) {
+  const [show, setShow] = useState(false);
+  return (
+    <div className="relative">
+      <input id={id} required type={show ? "text" : "password"} autoComplete={autoComplete} value={value} onChange={(e) => onChange(e.target.value)} className={`${input} pr-16`} />
+      <button type="button" onClick={() => setShow(!show)} className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-[#4a5568] px-2 py-1 hover:text-[#0B1929]">{show ? "Hide" : "Show"}</button>
+    </div>
+  );
+}
+
+function PasswordLogin({ onSignedIn, onUseTracking }: { onSignedIn: () => void; onUseTracking: () => void }) {
+  const [phone, setPhone] = useState("");
+  const [password, setPassword] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr("");
+    if (!waNumber(phone)) { setErr("Please enter a full phone number, e.g. 0803 111 2222."); return; }
+    setBusy(true);
+    try { await loginClientByPassword(phone, password); onSignedIn(); }
+    catch (e) { setErr(e instanceof Error ? e.message : "Something went wrong."); }
+    finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={submit} className="space-y-4">
+      <div>
+        <label className={label} htmlFor="pl-phone">Phone number</label>
+        <input id="pl-phone" required type="tel" inputMode="tel" autoComplete="tel" value={phone} onChange={(e) => setPhone(e.target.value)} className={input} placeholder="0803 111 2222" />
+      </div>
+      <div>
+        <label className={label} htmlFor="pl-pass">Password</label>
+        <PasswordInput id="pl-pass" value={password} onChange={setPassword} autoComplete="current-password" />
+      </div>
+      {err && <p className="text-red-600 text-sm">{err}</p>}
+      <button type="submit" disabled={busy} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">{busy ? "Signing in…" : "Sign In"}</button>
+      <p className="text-xs text-[#4a5568]">
+        Forgot your password? <button type="button" onClick={onUseTracking} className="underline text-[#0B1929]">Sign in with a tracking number</button>, then set a new one under Profile.
       </p>
-      {EMAIL_LOGIN_ENABLED && (
-        <div className="grid grid-cols-2 border border-[#d4cbbf] mb-5 text-sm">
-          {(["phone", "email"] as const).map((m) => (
-            <button key={m} type="button" onClick={() => setMethod(m)} className={`py-2 ${method === m ? "bg-[#0B1929] text-white" : "text-[#4a5568]"}`}>
-              {m === "phone" ? "Tracking number" : "Email code"}
-            </button>
-          ))}
+    </form>
+  );
+}
+
+function RegisterForm({ onSignedIn, onSignIn }: { onSignedIn: () => void; onSignIn: () => void }) {
+  const [f, setF] = useState({ name: "", phone: "", email: "", password: "", confirm: "", ref: "" });
+  const [needsRef, setNeedsRef] = useState(false);
+  const [exists, setExists] = useState(false);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const set = (patch: Partial<typeof f>) => { setF((x) => ({ ...x, ...patch })); setErr(""); };
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr(""); setExists(false);
+    if (!waNumber(f.phone)) { setErr("Please enter a full phone number, e.g. 0803 111 2222."); return; }
+    if (f.password.length < 8) { setErr("Please choose a password of at least 8 characters."); return; }
+    if (f.password !== f.confirm) { setErr("The two passwords don't match."); return; }
+    setBusy(true);
+    try {
+      await registerClient({ name: f.name.trim(), phone: f.phone.trim(), email: f.email.trim(), password: f.password, ...(needsRef && { ref: f.ref.trim() }) });
+      onSignedIn();
+    } catch (e) {
+      if (e instanceof ApiError && e.data.needsRef) setNeedsRef(true);
+      if (e instanceof ApiError && e.data.exists) setExists(true);
+      setErr(e instanceof Error ? e.message : "Something went wrong.");
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <form onSubmit={submit} className="space-y-4">
+      <div>
+        <label className={label} htmlFor="rg-name">Full name</label>
+        <input id="rg-name" required autoComplete="name" value={f.name} onChange={(e) => set({ name: e.target.value })} className={input} placeholder="Your full name" />
+      </div>
+      <div>
+        <label className={label} htmlFor="rg-phone">Phone / WhatsApp number</label>
+        <input id="rg-phone" required type="tel" inputMode="tel" autoComplete="tel" value={f.phone} onChange={(e) => { set({ phone: e.target.value }); setNeedsRef(false); }} className={input} placeholder="0803 111 2222" />
+        <p className="text-[11px] text-[#4a5568] mt-1">You'll sign in with this number. Give us the same number when you book.</p>
+      </div>
+      <div>
+        <label className={label} htmlFor="rg-email">Email <span className="normal-case tracking-normal">(optional)</span></label>
+        <input id="rg-email" type="email" autoComplete="email" value={f.email} onChange={(e) => set({ email: e.target.value })} className={input} placeholder="you@example.com" />
+      </div>
+      <div className="grid sm:grid-cols-2 gap-4">
+        <div>
+          <label className={label} htmlFor="rg-pass">Password</label>
+          <PasswordInput id="rg-pass" value={f.password} onChange={(v) => set({ password: v })} autoComplete="new-password" />
+        </div>
+        <div>
+          <label className={label} htmlFor="rg-confirm">Confirm password</label>
+          <PasswordInput id="rg-confirm" value={f.confirm} onChange={(v) => set({ confirm: v })} autoComplete="new-password" />
+        </div>
+      </div>
+      <p className="text-[11px] text-[#4a5568] -mt-2">At least 8 characters.</p>
+      {needsRef && (
+        <div className="border border-[#C9A84C] bg-[#C9A84C]/5 p-3">
+          <label className={label} htmlFor="rg-ref">One of your tracking numbers</label>
+          <input id="rg-ref" required value={f.ref} onChange={(e) => set({ ref: e.target.value.toUpperCase() })} className={`${input} mono uppercase`} placeholder="HGG-2026-XXXXXX" autoComplete="off" />
+          <p className="text-[11px] text-[#4a5568] mt-1">This number has shipped with us before, so we need one tracking number to check it's you.</p>
         </div>
       )}
-      {EMAIL_LOGIN_ENABLED && method === "email" ? <EmailLogin onSignedIn={onSignedIn} /> : <PhoneLogin onSignedIn={onSignedIn} />}
-      <p className="text-[11px] text-[#4a5568] mt-6">
-        New to Hamsy-G? Your account is created automatically when you book a shipment with us.
+      {err && (
+        <p className="text-red-600 text-sm">
+          {err} {exists && <button type="button" onClick={onSignIn} className="underline text-[#0B1929]">Go to Sign In</button>}
+        </p>
+      )}
+      <button type="submit" disabled={busy} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">{busy ? "Creating your account…" : "Create Account"}</button>
+      <p className="text-sm text-[#4a5568] text-center">
+        Already have an account? <button type="button" onClick={onSignIn} className="text-[#9a7b2e] font-medium underline">Sign in</button>
       </p>
-    </div>
+    </form>
   );
 }
 
@@ -325,12 +460,14 @@ export default function ClientPortal({
   onEnquiry,
   onAskAssistant,
   onAuthChange,
+  startWith,
 }: {
   onPay: (s: Shipment, email: string) => void;
   onInvoice: (s: Shipment, email: string) => void;
   onEnquiry: (prefill: { name: string; email: string; phone: string }) => void;
   onAskAssistant?: () => void;
   onAuthChange?: (signedIn: boolean) => void;
+  startWith?: LoginMode;
 }) {
   const contact = useSiteContact();
   const [signedIn, setSignedIn] = useState(() => !!getClientSession());
@@ -350,7 +487,7 @@ export default function ClientPortal({
   useEffect(() => { if (signedIn) refresh(); }, [signedIn, refresh]);
   useEffect(() => { onAuthChange?.(signedIn); }, [signedIn, onAuthChange]);
 
-  if (!signedIn) return <ClientLogin onSignedIn={() => setSignedIn(true)} />;
+  if (!signedIn) return <ClientLogin startWith={startWith} onSignedIn={() => setSignedIn(true)} />;
   if (!data) {
     return (
       <div className="text-center py-20 text-[#4a5568] text-sm">
@@ -546,7 +683,12 @@ export default function ClientPortal({
       )}
 
       {/* Profile */}
-      {tab === "profile" && <ProfileForm data={data} onSaved={refresh} />}
+      {tab === "profile" && (
+        <div className="space-y-6">
+          <ProfileForm data={data} onSaved={refresh} />
+          {data.signedInWith === "phone" && <PasswordForm hasPassword={!!data.hasPassword} onSaved={refresh} />}
+        </div>
+      )}
 
       {/* Help */}
       {tab === "help" && (
@@ -608,6 +750,38 @@ function ProfileForm({ data, onSaved }: { data: ClientOverview; onSaved: () => v
       {err && <p className="text-red-600 text-sm">{err}</p>}
       <button type="submit" disabled={busy} className="btn-gold px-6 py-2.5 text-sm rounded-sm disabled:opacity-60">{busy ? "Saving…" : "Save Profile"}</button>
       <p className="text-[11px] text-[#4a5568]">To change the phone number or email on a shipment, please contact our office.</p>
+    </form>
+  );
+}
+function PasswordForm({ hasPassword, onSaved }: { hasPassword: boolean; onSaved: () => void }) {
+  const [pw, setPw] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMsg(""); setErr("");
+    if (pw.length < 8) { setErr("Please choose a password of at least 8 characters."); return; }
+    if (pw !== confirm) { setErr("The two passwords don't match."); return; }
+    setBusy(true);
+    try { await setClientPassword(pw); setPw(""); setConfirm(""); setMsg("Saved. Next time you can sign in with your phone number and this password."); onSaved(); }
+    catch (e) { setErr(e instanceof Error ? e.message : "Could not save."); }
+    finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={save} className="bg-white border border-[#d4cbbf] p-6 max-w-2xl space-y-4">
+      <div>
+        <h3 className="serif text-xl text-[#0B1929]">{hasPassword ? "Change Password" : "Set a Password"}</h3>
+        <p className="text-sm text-[#4a5568] mt-1">{hasPassword ? "Choose a new password for signing in with your phone number." : "Add a password so you can sign in with just your phone number, no tracking number needed."}</p>
+      </div>
+      <div className="grid md:grid-cols-2 gap-4">
+        <div><label className={label} htmlFor="pf-pass">New password</label><PasswordInput id="pf-pass" value={pw} onChange={setPw} autoComplete="new-password" /></div>
+        <div><label className={label} htmlFor="pf-confirm">Confirm password</label><PasswordInput id="pf-confirm" value={confirm} onChange={setConfirm} autoComplete="new-password" /></div>
+      </div>
+      {msg && <p className="text-green-700 text-sm">{msg}</p>}
+      {err && <p className="text-red-600 text-sm">{err}</p>}
+      <button type="submit" disabled={busy} className="btn-gold px-6 py-2.5 text-sm rounded-sm disabled:opacity-60">{busy ? "Saving…" : hasPassword ? "Change Password" : "Set Password"}</button>
     </form>
   );
 }

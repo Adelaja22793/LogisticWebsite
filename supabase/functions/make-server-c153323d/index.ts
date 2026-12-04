@@ -1442,9 +1442,91 @@ app.post(`${P}/client/login-ref`, async (c) => {
   }
 });
 
+// ─── Customer accounts: register with a phone number and password ─────────────
+// The account is keyed by the phone number, so signing in shows every shipment booked with that
+// number (the same as tracking number + phone sign-in). If the number already has shipments with us,
+// registering needs one of its tracking numbers, so nobody can open an account on someone else's number.
+
+const accountKey = (digits: string) => `clientaccount:${digits}`;
+type ClientAccount = { name: string; phone: string; email: string; salt: string; hash: string; createdAt: string; passwordChangedAt?: string };
+
+app.post(`${P}/client/register`, async (c) => {
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    const name = str(b.name, 120);
+    const phoneTyped = str(b.phone, 50);
+    const digits = waNumber(phoneTyped);
+    const email = normEmail(b.email);
+    const password = typeof b.password === "string" ? b.password : "";
+    const ref = str(b.ref, 40).toUpperCase().replace(/\s/g, "");
+    if (!name) return c.json({ error: "Please enter your full name." }, 400);
+    if (!digits) return c.json({ error: "Please enter a full phone number, e.g. 0803 111 2222." }, 400);
+    if (email && !EMAIL_RE.test(email)) return c.json({ error: "Please enter a valid email address, or leave it empty." }, 400);
+    if (password.length < 8 || password.length > 200) return c.json({ error: "Please choose a password of at least 8 characters." }, 400);
+
+    const ip = (c.req.header("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
+    if ((await attempts("register-ip", ip, 60 * 60 * 1000)) > 10) return c.json({ error: "Too many attempts. Please try again later." }, 429);
+
+    if (await kv.get(accountKey(digits))) {
+      return c.json({ error: "This phone number already has an account. Please sign in instead.", exists: true }, 409);
+    }
+    const id = `tel:${digits}`;
+    const existing = await clientShipments(id);
+    if (existing.length > 0) {
+      if (!ref) {
+        return c.json({ error: "This phone number already has shipments with us. Enter one of your tracking numbers so we know it's you.", needsRef: true }, 400);
+      }
+      if (!existing.some((s) => s.ref.toUpperCase() === ref)) {
+        if ((await attempts("register-ref", digits, 15 * 60 * 1000)) > 5) return c.json({ error: "Too many attempts. Please wait 15 minutes and try again." }, 429);
+        return c.json({ error: "That tracking number doesn't match this phone number. Please check it, or contact our office.", needsRef: true }, 400);
+      }
+    }
+
+    const salt = newSalt();
+    const now = new Date().toISOString();
+    const account: ClientAccount = { name, phone: phoneTyped, email, salt, hash: await hashPassword(password, salt), createdAt: now };
+    await kv.set(accountKey(digits), account);
+    const prev = (await kv.get(profileKey(id))) as ClientProfile | undefined;
+    await kv.set(profileKey(id), { address: "", city: "", country: "", ...(prev ?? {}), name, phone: phoneTyped, updatedAt: now });
+    await logEvent({ by: "customer", byName: name, area: "account", target: `+${digits}`, action: "Customer registered an account", details: [`Phone: ${phoneTyped}`, ...(email ? [`Email: ${email}`] : []), `Existing shipments: ${existing.length}`] });
+    return c.json(await issueClientToken(id), 201);
+  } catch (e) {
+    console.log("POST /client/register failed:", e);
+    return c.json({ error: "Something went wrong. Please try again." }, 500);
+  }
+});
+
+app.post(`${P}/client/login-password`, async (c) => {
+  const invalid = async () => {
+    await new Promise((r) => setTimeout(r, 600));
+    return c.json({ error: "Incorrect phone number or password." }, 401);
+  };
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    const digits = waNumber(str(b.phone, 50));
+    const password = typeof b.password === "string" ? b.password : "";
+    if (!digits || !password) return c.json({ error: "Please enter your phone number and password." }, 400);
+    const ip = (c.req.header("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
+    const span = 15 * 60 * 1000;
+    if ((await attempts("pw-ip", ip, span)) > 20 || (await attempts("pw-fail", digits, span, false)) >= 5) {
+      return c.json({ error: "Too many attempts. Please wait 15 minutes and try again." }, 429);
+    }
+    const acc: ClientAccount | undefined = await kv.get(accountKey(digits));
+    if (!acc || !safeEqual(await hashPassword(password, acc.salt), acc.hash)) {
+      await attempts("pw-fail", digits, span);
+      return invalid();
+    }
+    await clearAttempts("pw-fail", digits);
+    return c.json(await issueClientToken(`tel:${digits}`));
+  } catch (e) {
+    console.log("POST /client/login-password failed:", e);
+    return c.json({ error: "Something went wrong. Please try again." }, 500);
+  }
+});
+
 // Every /client/* route except the sign-in routes needs a valid client token.
 app.use(`${P}/client/*`, async (c, next) => {
-  if ([`${P}/client/request-code`, `${P}/client/verify-code`, `${P}/client/login-ref`].includes(c.req.path)) return next();
+  if ([`${P}/client/request-code`, `${P}/client/verify-code`, `${P}/client/login-ref`, `${P}/client/register`, `${P}/client/login-password`].includes(c.req.path)) return next();
   const email = await verifyClientToken(c.req.header("X-Client-Token"));
   if (!email) return c.json({ error: "Your session has expired. Please sign in again." }, 401);
   c.set("clientEmail", email);
@@ -1466,7 +1548,9 @@ app.get(`${P}/client/overview`, async (c) => {
       address: "", city: "", country: "",
     };
     const byPhone = isPhoneId(email);
+    const account: ClientAccount | undefined = byPhone ? await kv.get(accountKey(email.slice(4))) : undefined;
     return c.json({
+      hasPassword: !!account,
       // For a phone sign-in, show the email on their latest shipment (if any) and the phone they signed in with.
       email: byPhone ? (shipments.find((s) => s.clientEmail)?.clientEmail || "").trim().toLowerCase() : email,
       phone: byPhone ? `+${email.slice(4)}` : "",
@@ -1508,6 +1592,37 @@ app.put(`${P}/client/profile`, async (c) => {
   } catch (e) {
     console.log("PUT /client/profile failed:", e);
     return c.json({ error: "Could not save your profile." }, 500);
+  }
+});
+
+// Set or change the account password. Anyone signed in with their phone (password, or tracking
+// number + phone) can set a new one, which is also how a forgotten password is reset.
+app.put(`${P}/client/password`, async (c) => {
+  try {
+    const id = c.get("clientEmail") as string;
+    if (!isPhoneId(id)) return c.json({ error: "Passwords are for phone-number accounts." }, 400);
+    const b = await c.req.json().catch(() => ({}));
+    const password = typeof b.password === "string" ? b.password : "";
+    if (password.length < 8 || password.length > 200) return c.json({ error: "Please choose a password of at least 8 characters." }, 400);
+    const digits = id.slice(4);
+    const now = new Date().toISOString();
+    const acc: ClientAccount | undefined = await kv.get(accountKey(digits));
+    const profile = (await kv.get(profileKey(id))) as ClientProfile | undefined;
+    const latest = acc ? undefined : (await clientShipments(id))[0];
+    const salt = newSalt();
+    const next: ClientAccount = {
+      name: acc?.name || profile?.name || latest?.clientName || "",
+      phone: acc?.phone || profile?.phone || latest?.clientPhone || `+${digits}`,
+      email: acc?.email || (latest?.clientEmail || "").trim().toLowerCase(),
+      createdAt: acc?.createdAt || now,
+      salt, hash: await hashPassword(password, salt), passwordChangedAt: now,
+    };
+    await kv.set(accountKey(digits), next);
+    await logEvent({ by: "customer", byName: next.name || "Customer", area: "account", target: `+${digits}`, action: acc ? "Customer changed their password" : "Customer set a password", details: [] });
+    return c.json({ ok: true });
+  } catch (e) {
+    console.log("PUT /client/password failed:", e);
+    return c.json({ error: "Could not save your password." }, 500);
   }
 });
 
@@ -2083,7 +2198,7 @@ app.get(`${P}/admin/backup`, async (c) => {
     const count = (p: string) => rows.filter((r) => r.key.startsWith(p)).length;
     const at = new Date().toISOString();
     const counts = {
-      shipments: count("shipment:"), enquiries: count("enquiry:"), customerProfiles: count("clientprofile:"),
+      shipments: count("shipment:"), enquiries: count("enquiry:"), customerProfiles: count("clientprofile:"), customerAccounts: count("clientaccount:"),
       staff: count("staff:"), activityEntries: count("log:"), deliveriesWithPhotos: count("pod:"),
     };
     await kv.set(LAST_BACKUP_KEY, { at, by: who(c), counts });

@@ -187,9 +187,12 @@ const TOKEN_KEY = "hgg_admin_token";
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  /** The server's whole error reply, for flags like needsRef. */
+  data: Record<string, unknown>;
+  constructor(message: string, status: number, data: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -241,7 +244,7 @@ async function request<T>(path: string, init: RequestInit = {}, admin = false, c
   if (!res.ok) {
     if (res.status === 401 && admin) logout();
     if (res.status === 401 && client && path.startsWith("/client/")) clientLogout();
-    throw new ApiError(body?.error || `Request failed (${res.status})`, res.status);
+    throw new ApiError(body?.error || `Request failed (${res.status})`, res.status, body ?? {});
   }
   return body as T;
 }
@@ -566,7 +569,7 @@ export type ClientEnquiry = {
   id: string; type: string; name: string; email: string; phone: string;
   details: Record<string, string>; packageList?: ShipmentPackage[]; createdAt: string; status: "new" | "handled";
 };
-export type ClientOverview = { email: string; phone?: string; signedInWith?: "email" | "phone"; profile: ClientProfile; shipments: Shipment[]; enquiries: ClientEnquiry[] };
+export type ClientOverview = { hasPassword?: boolean; email: string; phone?: string; signedInWith?: "email" | "phone"; profile: ClientProfile; shipments: Shipment[]; enquiries: ClientEnquiry[] };
 
 export async function loadClientPod(ref: string): Promise<PodImages & { delivery: ShipmentDelivery | null }> {
   return request(`/client/shipments/${encodeURIComponent(ref)}/pod`, {}, false, true);
@@ -584,6 +587,23 @@ export async function loginClientByRef(ref: string, phone: string): Promise<Clie
   const s = await request<ClientSession>("/client/login-ref", { method: "POST", body: JSON.stringify({ ref: ref.trim(), phone: phone.trim() }) });
   try { localStorage.setItem(CLIENT_KEY, JSON.stringify(s)); } catch { /* session lasts until reload */ }
   return s;
+}
+
+/** Create a customer account (phone + password). ref is needed when the phone already has shipments. */
+export async function registerClient(a: { name: string; phone: string; email: string; password: string; ref?: string }): Promise<ClientSession> {
+  const s = await request<ClientSession>("/client/register", { method: "POST", body: JSON.stringify(a) });
+  try { localStorage.setItem(CLIENT_KEY, JSON.stringify(s)); } catch { /* session lasts until reload */ }
+  return s;
+}
+
+export async function loginClientByPassword(phone: string, password: string): Promise<ClientSession> {
+  const s = await request<ClientSession>("/client/login-password", { method: "POST", body: JSON.stringify({ phone: phone.trim(), password }) });
+  try { localStorage.setItem(CLIENT_KEY, JSON.stringify(s)); } catch { /* session lasts until reload */ }
+  return s;
+}
+
+export async function setClientPassword(password: string): Promise<void> {
+  await request("/client/password", { method: "PUT", body: JSON.stringify({ password }) }, false, true);
 }
 
 // ─── Website contact details ─────────────────────────────────────────────────

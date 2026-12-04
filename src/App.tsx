@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { useSiteContact, telHref } from "./siteContact";
 import { waNumber } from "./whatsapp";
 import AdminPanel from "./AdminPanel";
-import ClientPortal from "./ClientPortal";
+import ClientPortal, { type LoginMode } from "./ClientPortal";
 import BankTransferBox from "./BankTransferBox";
 import { useInvoiceExtras, useVatPercent, vatLabel, describeExtra, DEFAULT_VAT } from "./invoiceExtras";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
@@ -107,7 +107,7 @@ const STEPS = [
 
 // ─── Components ───────────────────────────────────────────────────────────────
 
-function NavBar({ activePage, onNav, clientSignedIn }: { activePage: NavPage; onNav: (p: NavPage) => void; clientSignedIn: boolean }) {
+function NavBar({ activePage, onNav, clientSignedIn, onAccount }: { activePage: NavPage; onNav: (p: NavPage) => void; clientSignedIn: boolean; onAccount: (mode: LoginMode) => void }) {
   const [scrolled, setScrolled] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -171,11 +171,16 @@ function NavBar({ activePage, onNav, clientSignedIn }: { activePage: NavPage; on
         {/* CTA */}
         <div className="hidden lg:flex items-center gap-3">
         <button
-          onClick={() => onNav("portal")}
+          onClick={() => onAccount("signin")}
           className={`px-4 py-2 text-sm border ${activePage === "portal" ? "border-[#C9A84C] text-[#C9A84C]" : "border-white/30 text-white/90 hover:border-white"}`}
         >
           {clientSignedIn ? "My Account" : "Client Login"}
         </button>
+        {!clientSignedIn && (
+          <button onClick={() => onAccount("register")} className="px-4 py-2 text-sm border border-white/30 text-white/90 hover:border-white">
+            Register
+          </button>
+        )}
         <button
           onClick={() => onNav("contact")}
           className="btn-gold px-5 py-2 text-sm rounded-sm"
@@ -214,14 +219,22 @@ function NavBar({ activePage, onNav, clientSignedIn }: { activePage: NavPage; on
             ))}
             <div className="grid grid-cols-2 gap-3 mt-6">
               <button
-                onClick={() => { onNav("portal"); setMobileOpen(false); }}
+                onClick={() => { onAccount("signin"); setMobileOpen(false); }}
                 className="py-3.5 text-sm font-medium border border-white/40 text-white rounded-sm"
               >
                 {clientSignedIn ? "My Account" : "Client Login"}
               </button>
+              {!clientSignedIn && (
+                <button
+                  onClick={() => { onAccount("register"); setMobileOpen(false); }}
+                  className="py-3.5 text-sm font-medium border border-white/40 text-white rounded-sm"
+                >
+                  Register
+                </button>
+              )}
               <button
                 onClick={() => { onNav("contact"); setMobileOpen(false); }}
-                className="btn-gold py-3.5 text-sm rounded-sm"
+                className={`btn-gold py-3.5 text-sm rounded-sm ${clientSignedIn ? "" : "col-span-2"}`}
               >
                 Get a Quote
               </button>
@@ -1822,6 +1835,7 @@ function App() {
   const [invoicePreset, setInvoicePreset] = useState<{ shipment: Shipment; email: string; showInvoice?: boolean } | undefined>();
   const [enquiryPrefill, setEnquiryPrefill] = useState<{ name: string; email: string; phone: string } | undefined>();
   const [portalKey, setPortalKey] = useState(0);
+  const [portalMode, setPortalMode] = useState<LoginMode>("signin");
   const [clientSignedIn, setClientSignedIn] = useState(() => !!getClientSession());
   useEffect(() => { if (page === "portal") window.scrollTo({ top: 0 }); }, [page]);
   const setModal = (m: Modal) => {
@@ -1856,12 +1870,14 @@ function App() {
 
   return (
     <div className="min-h-screen bg-[#F5F0E8]">
-      <NavBar activePage={page} onNav={setPage} clientSignedIn={clientSignedIn} />
+      <NavBar activePage={page} onNav={setPage} clientSignedIn={clientSignedIn}
+        onAccount={(m) => { setPortalMode(m); if (!clientSignedIn) setPortalKey((k) => k + 1); setPage("portal"); }} />
       {page === "portal" ? (
         <div className="pt-28 pb-20 px-6">
           <div className="max-w-6xl mx-auto">
             <ClientPortal
               key={portalKey}
+              startWith={portalMode}
               onPay={(s, email) => { setInvoicePreset({ shipment: s, email }); setModalRaw("payment"); }}
               onInvoice={(s, email) => { setInvoicePreset({ shipment: s, email, showInvoice: true }); setModalRaw("invoice"); }}
               onEnquiry={(prefill) => { setEnquiryPrefill(prefill); setModalRaw("enquiry"); }}
