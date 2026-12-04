@@ -387,6 +387,35 @@ app.use(`${P}/admin/staff`, async (c, next) => {
 
 const who = (c: any) => c.get("session").username;
 
+// ─── Activity log ─────────────────────────────────────────────────────────────
+// One kv row per event under "log:<area>:<target>:<time>", so a shipment's history is a prefix query.
+
+type LogArea = "shipment" | "enquiry" | "staff" | "rates" | "account";
+type ActivityEntry = {
+  at: string; by: string; byName: string; area: LogArea; target: string;
+  action: string; details: string[]; ownerOnly?: boolean;
+};
+const logPrefix = (area: LogArea, target: string) => `log:${area}:${target.trim().toUpperCase()}:`;
+
+async function logEvent(e: Omit<ActivityEntry, "at"> & { at?: string }): Promise<void> {
+  try {
+    const at = e.at || new Date().toISOString();
+    const rand = crypto.getRandomValues(new Uint32Array(1))[0].toString(36);
+    await kv.set(`${logPrefix(e.area, e.target)}${at}:${rand}`, { ...e, at });
+  } catch (err) {
+    console.log("activity log write failed:", err); // never block the real action
+  }
+}
+
+/** Log an action by the signed-in staff member. */
+function logBy(c: any, area: LogArea, target: string, action: string, details: string[] = [], ownerOnly = false) {
+  const s = c.get("session") as Session;
+  return logEvent({ by: s.username, byName: s.name, area, target, action, details, ...(ownerOnly && { ownerOnly }) });
+}
+
+const fmtNaira = (n: number) => "₦" + Math.round(n || 0).toLocaleString("en-NG");
+const changeLine = (label: string, a: string, b: string) => `${label}: ${a || "—"} → ${b || "—"}`;
+
 // ─── Public routes ────────────────────────────────────────────────────────────
 
 app.get(`${P}/health`, (c) => c.json({ status: "ok" }));
@@ -629,6 +658,7 @@ async function finalizePayment(reference: string): Promise<PaymentRecord | null>
           reference, paidAt: record.paidAt!, channel: record.channel,
         };
         await kv.set(key, s);
+        await logEvent({ by: "system", byName: "Paystack", area: "shipment", target: s.ref, action: "Payment received online", details: [`${fmtNaira(record.amount)} via ${record.channel || "Paystack"} (ref ${reference})`] });
       }
     }
   } else if (data?.status === "failed" || data?.status === "abandoned") {
@@ -1188,6 +1218,7 @@ app.post(`${P}/admin/login`, async (c) => {
         return c.json({ error: "Staff sign-in is temporarily unavailable. Please try again later." }, 500);
       }
       if (!safeEqual(password, master)) return badLogin(c);
+      await logEvent({ by: MASTER_USERNAME, byName: "Master Admin", area: "account", target: MASTER_USERNAME, action: "Signed in", details: [] });
       return c.json(await issueToken({ username: MASTER_USERNAME, name: "Master Admin", role: "owner" }, 0));
     }
 
@@ -1200,6 +1231,7 @@ app.post(`${P}/admin/login`, async (c) => {
     if (!acct.active) return c.json({ error: "This account has been deactivated. Contact your manager." }, 403);
 
     await kv.set(staffKey(username), { ...acct, lastLoginAt: new Date().toISOString() });
+    await logEvent({ by: acct.username, byName: acct.name, area: "account", target: acct.username, action: "Signed in", details: [] });
     return c.json(await issueToken({ username: acct.username, name: acct.name, role: acct.role }, acct.tokenVersion));
   } catch (e) {
     console.log("POST /admin/login failed:", e);
@@ -1227,6 +1259,7 @@ app.post(`${P}/admin/me/password`, async (c) => {
     const salt = newSalt();
     const updated = { ...acct, salt, passwordHash: await hashPassword(next, salt), tokenVersion: acct.tokenVersion + 1 };
     await kv.set(staffKey(acct.username), updated);
+    await logBy(c, "account", acct.username, "Changed own password");
     // Old sessions are revoked; hand back a fresh one so this user stays signed in.
     return c.json(await issueToken({ username: acct.username, name: acct.name, role: acct.role }, updated.tokenVersion));
   } catch (e) {
@@ -1272,6 +1305,7 @@ app.post(`${P}/admin/staff`, async (c) => {
       createdBy: who(c),
     };
     await kv.set(staffKey(username), acct);
+    await logBy(c, "staff", username, "Created staff account", [`Name: ${name}`, `Role: ${role}`], true);
     return c.json({ staff: publicStaff(acct) }, 201);
   } catch (e) {
     console.log("POST /admin/staff failed:", e);
@@ -1314,6 +1348,13 @@ app.put(`${P}/admin/staff/:username`, async (c) => {
     }
     if (revoke) updated.tokenVersion = acct.tokenVersion + 1; // signs that person out everywhere
     await kv.set(staffKey(username), updated);
+    const staffChanges = [
+      ...(updated.name !== acct.name ? [changeLine("Name", acct.name, updated.name)] : []),
+      ...(updated.role !== acct.role ? [changeLine("Role", acct.role, updated.role)] : []),
+      ...(updated.active !== acct.active ? [updated.active ? "Reactivated" : "Deactivated"] : []),
+      ...(b.password !== undefined ? ["Password reset"] : []),
+    ];
+    if (staffChanges.length) await logBy(c, "staff", username, "Updated staff account", staffChanges, true);
     return c.json({ staff: publicStaff(updated) });
   } catch (e) {
     console.log("PUT /admin/staff failed:", e);
@@ -1326,6 +1367,7 @@ app.delete(`${P}/admin/staff/:username`, async (c) => {
     const username = c.req.param("username").toLowerCase();
     if (username === who(c)) return c.json({ error: "You can't delete your own account." }, 400);
     await kv.del(staffKey(username));
+    await logBy(c, "staff", username, "Deleted staff account", [], true);
     return c.json({ ok: true });
   } catch (e) {
     console.log("DELETE /admin/staff failed:", e);
@@ -1360,6 +1402,9 @@ app.put(`${P}/admin/enquiries/:id`, async (c) => {
       handledAt: handled ? new Date().toISOString() : undefined,
     };
     await kv.set(key, updated);
+    if (updated.status !== existing.status) {
+      await logBy(c, "enquiry", existing.id, handled ? "Marked enquiry handled" : "Reopened enquiry", [`From: ${existing.name}`]);
+    }
     return c.json({ enquiry: updated });
   } catch (e) {
     console.log("PUT /admin/enquiries failed:", e);
@@ -1369,7 +1414,9 @@ app.put(`${P}/admin/enquiries/:id`, async (c) => {
 
 app.delete(`${P}/admin/enquiries/:id`, async (c) => {
   try {
+    const gone: Enquiry | undefined = await kv.get(enquiryKey(c.req.param("id")));
     await kv.del(enquiryKey(c.req.param("id")));
+    await logBy(c, "enquiry", c.req.param("id"), "Deleted enquiry", gone ? [`From: ${gone.name} (${gone.email})`] : []);
     return c.json({ ok: true });
   } catch (e) {
     console.log("DELETE /admin/enquiries failed:", e);
@@ -1499,6 +1546,11 @@ app.post(`${P}/admin/shipments`, async (c) => {
     await kv.set(shipmentKey(ref), shipment);
     // Email the customer unless staff ticked it off.
     const notified = b.notifyClient === false ? null : await sendShipmentUpdateEmail(shipment, "registered");
+    await logBy(c, "shipment", ref, "Registered shipment", [
+      `Client: ${shipment.clientName}`, `Route: ${shipment.origin} → ${shipment.destination}`,
+      `Service: ${shipment.service}`, `Price: ${fmtNaira(shipment.estimatedPrice)}`,
+      ...(notified?.ok ? ["Customer emailed"] : []),
+    ]);
     return c.json({ shipment: staffView(c, shipment), notified }, 201);
   } catch (e) {
     console.log("POST /admin/shipments failed:", e);
@@ -1563,6 +1615,33 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
     const changed = updated.status !== existing.status || updated.location !== existing.location || updated.eta !== existing.eta
       || (!!updated.delivery && !existing.delivery);
     const notified = changed && b.notifyClient !== false ? await sendShipmentUpdateEmail(updated, "update") : null;
+
+    const details: string[] = [];
+    if (updated.status !== existing.status) details.push(changeLine("Status", existing.status, updated.status));
+    if (updated.location !== existing.location) details.push(changeLine("Location", existing.location, updated.location));
+    if (updated.eta !== existing.eta) details.push(changeLine("ETA", existing.eta, updated.eta));
+    if (b.steps !== undefined) {
+      const was = new Map((existing.steps ?? []).map((st) => [st.label, st.done]));
+      for (const st of updated.steps ?? []) {
+        if (st.done && !was.get(st.label)) details.push(`Step ticked: ${st.label}`);
+        if (!st.done && was.get(st.label)) details.push(`Step unticked: ${st.label}`);
+      }
+    }
+    if (b.markPaidOffline && updated.payment) details.push(`Marked paid offline: ${fmtNaira(updated.payment.amount)} (ref ${updated.payment.reference})`);
+    if (b.clearPayment === true && existing.payment) details.push("Payment record cleared");
+    if (b.delivery === null && existing.delivery) details.push("Proof of delivery removed");
+    else if (b.delivery && updated.delivery) {
+      details.push(`${existing.delivery ? "Proof of delivery updated" : "Proof of delivery recorded"}${updated.delivery.receivedBy ? `: received by ${updated.delivery.receivedBy}` : ""}`
+        + [updated.delivery.hasPhoto && "photo", updated.delivery.hasSignature && "signature"].filter(Boolean).map((x) => ` + ${x}`).join(""));
+    }
+    if (notified?.ok) details.push("Customer emailed");
+    else if (notified && !notified.ok && !String(notified.error).startsWith("No valid customer email")) details.push(`Customer email failed: ${notified.error ?? "unknown"}`);
+    if (details.length) await logBy(c, "shipment", existing.ref, "Updated shipment", details);
+    if (b.costs !== undefined && JSON.stringify(existing.costs ?? []) !== JSON.stringify(updated.costs ?? [])) {
+      const total = (updated.costs ?? []).reduce((a, x) => a + x.amount, 0);
+      await logBy(c, "shipment", existing.ref, "Updated costs",
+        [(updated.costs ?? []).map((x) => `${x.label} ${fmtNaira(x.amount)}`).join(", ") || "All costs removed", `Total: ${fmtNaira(total)}`], true);
+    }
     return c.json({ shipment: staffView(c, updated), notified });
   } catch (e) {
     console.log("PUT /admin/shipments failed:", e);
@@ -1580,10 +1659,39 @@ app.get(`${P}/admin/shipments/:ref/pod`, async (c) => {
   }
 });
 
+// One shipment's history, newest first. Staff don't see owner-only entries such as costs.
+app.get(`${P}/admin/shipments/:ref/history`, async (c) => {
+  try {
+    const owner = c.get("session")?.role === "owner";
+    const list: ActivityEntry[] = await kv.getByPrefix(logPrefix("shipment", c.req.param("ref")));
+    return c.json({ entries: list.filter((e) => owner || !e.ownerOnly).sort((a, b) => b.at.localeCompare(a.at)) });
+  } catch (e) {
+    console.log("GET /admin/shipments/:ref/history failed:", e);
+    return c.json({ error: "Could not load history" }, 500);
+  }
+});
+
+// Full activity log (owners only), newest first. ?days=30 (0 = everything).
+app.get(`${P}/admin/activity`, async (c) => {
+  if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can view the activity log." }, 403);
+  try {
+    const days = Math.max(0, Math.round(num(c.req.query("days") ?? 30)));
+    const since = days ? new Date(Date.now() - days * 86400000).toISOString() : "";
+    const list: ActivityEntry[] = await kv.getByPrefix("log:");
+    const entries = list.filter((e) => !since || e.at >= since).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 2000);
+    return c.json({ entries });
+  } catch (e) {
+    console.log("GET /admin/activity failed:", e);
+    return c.json({ error: "Could not load the activity log" }, 500);
+  }
+});
+
 app.delete(`${P}/admin/shipments/:ref`, async (c) => {
   try {
+    const gone: Shipment | undefined = await kv.get(shipmentKey(c.req.param("ref")));
     await kv.del(shipmentKey(c.req.param("ref")));
     await kv.del(podKey(c.req.param("ref")));
+    await logBy(c, "shipment", c.req.param("ref"), "Deleted shipment", gone ? [`Client: ${gone.clientName}`, `Status was: ${gone.status}`] : []);
     return c.json({ ok: true });
   } catch (e) {
     console.log("DELETE /admin/shipments failed:", e);
@@ -1602,7 +1710,20 @@ app.put(`${P}/admin/rates`, async (c) => {
       sea: num(r?.sea),
       minKg: num(r?.minKg),
     }));
+    const before: ShippingRate[] = await getRates();
     await kv.set(RATES_KEY, rates);
+    const rateChanges: string[] = [];
+    const prev = new Map(before.map((r) => [r.id, r]));
+    for (const r of rates) {
+      const o = prev.get(r.id);
+      if (!o) rateChanges.push(`Added ${r.route}: air ${fmtNaira(r.air)}/kg, sea ${fmtNaira(r.sea)}/kg`);
+      else if (o.air !== r.air || o.sea !== r.sea || o.minKg !== r.minKg || o.route !== r.route) {
+        rateChanges.push(`${r.route}: air ${fmtNaira(o.air)} → ${fmtNaira(r.air)}, sea ${fmtNaira(o.sea)} → ${fmtNaira(r.sea)}, min ${o.minKg} → ${r.minKg} kg`);
+      }
+      prev.delete(r.id);
+    }
+    for (const o of prev.values()) rateChanges.push(`Removed ${o.route}`);
+    if (rateChanges.length) await logBy(c, "rates", "RATES", "Changed shipping rates", rateChanges);
     return c.json({ rates });
   } catch (e) {
     console.log("PUT /admin/rates failed:", e);

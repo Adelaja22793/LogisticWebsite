@@ -324,6 +324,26 @@ export async function loadPod(ref: string): Promise<PodImages> {
   return request<PodImages>(`/admin/shipments/${encodeURIComponent(ref)}/pod`, {}, true);
 }
 
+export type ActivityEntry = {
+  at: string;
+  by: string;
+  byName: string;
+  area: "shipment" | "enquiry" | "staff" | "rates" | "account";
+  target: string;
+  action: string;
+  details: string[];
+  ownerOnly?: boolean;
+};
+
+export async function loadShipmentHistory(ref: string): Promise<ActivityEntry[]> {
+  return (await request<{ entries: ActivityEntry[] }>(`/admin/shipments/${encodeURIComponent(ref)}/history`, {}, true)).entries;
+}
+
+/** Owners only. days = 0 loads everything. */
+export async function loadActivity(days: number): Promise<ActivityEntry[]> {
+  return (await request<{ entries: ActivityEntry[] }>(`/admin/activity?days=${days}`, {}, true)).entries;
+}
+
 export async function deleteShipment(ref: string): Promise<void> {
   await request(`/admin/shipments/${encodeURIComponent(ref)}`, { method: "DELETE" }, true);
 }

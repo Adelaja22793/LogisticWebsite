@@ -14,6 +14,9 @@ import {
   shipmentRevenue,
   shipmentCost,
   hasCosts,
+  type ActivityEntry,
+  loadShipmentHistory,
+  loadActivity,
   deleteShipment,
   Shipment,
   ShipmentStep,
@@ -793,7 +796,11 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
                 <div className="flex justify-between"><span className="text-[#4a5568]">Total costs</span><span className="mono text-red-600">− {fmt(totalCost)}</span></div>
                 <div className="flex justify-between font-bold border-t border-[#d4cbbf] pt-1.5">
                   <span>Profit</span>
-                  <span className={`mono ${profit >= 0 ? "text-green-700" : "text-red-600"}`}>{fmt(profit)}{revenue > 0 && ` (${Math.round((profit / revenue) * 100)}%)`}</span>
+                  {totalCost > 0 ? (
+                    <span className={`mono ${profit >= 0 ? "text-green-700" : "text-red-600"}`}>{fmt(profit)}{revenue > 0 && ` (${Math.round((profit / revenue) * 100)}%)`}</span>
+                  ) : (
+                    <span className="text-[#9a7b2e] font-normal text-xs self-center">Add costs to see profit</span>
+                  )}
                 </div>
               </div>
             </div>
@@ -807,6 +814,7 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
             hint={changed ? undefined : "Only sent when the status, location or ETA changes."}
           />
           {saved && <NotifyNote notified={notified} email={shipment.clientEmail} />}
+          <ShipmentHistory shipmentRef={shipment.ref} />
 
           {saveErr && <p className="text-red-500 text-xs">{saveErr}</p>}
           <button onClick={handleSave} disabled={saving} className={`w-full py-3 text-sm rounded-sm font-semibold transition-colors disabled:opacity-60 ${saved ? "bg-green-500 text-white" : "btn-gold"}`}>
@@ -814,6 +822,140 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+// ─── Activity log ─────────────────────────────────────────────────────────────
+
+const AREA_LABEL: Record<ActivityEntry["area"], string> = {
+  shipment: "Shipment", enquiry: "Enquiry", staff: "Staff", rates: "Rates", account: "Sign-in",
+};
+const whenText = (iso: string) =>
+  new Date(iso).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+
+function ShipmentHistory({ shipmentRef }: { shipmentRef: string }) {
+  const [open, setOpen] = useState(false);
+  const [entries, setEntries] = useState<ActivityEntry[] | null>(null);
+  const [err, setErr] = useState("");
+  const toggle = () => {
+    setOpen((o) => !o);
+    if (!entries) loadShipmentHistory(shipmentRef).then(setEntries).catch((e) => setErr(e instanceof Error ? e.message : "Could not load history."));
+  };
+  return (
+    <div className="border-t border-[#d4cbbf] pt-3">
+      <button type="button" onClick={toggle} className="text-xs text-[#C9A84C] tracking-widest uppercase font-medium">
+        {open ? "▾" : "▸"} History
+      </button>
+      {open && (
+        <div className="mt-3 space-y-3 text-xs">
+          {err && <p className="text-red-500">{err}</p>}
+          {!entries && !err && <p className="text-[#4a5568]">Loading…</p>}
+          {entries?.length === 0 && <p className="text-[#4a5568]">No changes recorded yet. Changes are recorded from now on.</p>}
+          {entries?.map((e, i) => (
+            <div key={i} className="border-l-2 border-[#C9A84C] pl-3">
+              <div className="text-[#0B1929]"><strong>{e.action}</strong> · {e.byName}</div>
+              <div className="text-[#4a5568] mono">{whenText(e.at)}</div>
+              {e.details.map((d, j) => <div key={j} className="text-[#4a5568]">{d}</div>)}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ActivityLog() {
+  const [days, setDays] = useState(30);
+  const [entries, setEntries] = useState<ActivityEntry[] | null>(null);
+  const [err, setErr] = useState("");
+  const [person, setPerson] = useState("");
+  const [area, setArea] = useState("");
+  const [search, setSearch] = useState("");
+  const [hideSignIns, setHideSignIns] = useState(true);
+
+  useEffect(() => {
+    setEntries(null); setErr("");
+    loadActivity(days).then(setEntries).catch((e) => setErr(e instanceof Error ? e.message : "Could not load the activity log."));
+  }, [days]);
+
+  const people = [...new Map((entries ?? []).map((e) => [e.by, e.byName])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  const q = search.trim().toLowerCase();
+  const rows = (entries ?? []).filter((e) =>
+    (!person || e.by === person) && (!area || e.area === area) && (!hideSignIns || area === "account" || e.area !== "account")
+    && (!q || [e.target, e.action, e.byName, ...e.details].some((v) => v.toLowerCase().includes(q))));
+
+  const download = () => {
+    const csv = toCsv([["When", "Who", "Username", "Area", "Item", "Action", "Details"],
+      ...rows.map((e) => [e.at, e.byName, e.by, AREA_LABEL[e.area], e.target, e.action, e.details.join("; ")])]);
+    const url = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url; a.download = `hamsy-g-activity-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const sel = "block mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]";
+  return (
+    <div className="bg-white border border-[#d4cbbf] p-6">
+      <div className="flex flex-wrap items-end gap-4 mb-5">
+        <div className="mr-auto">
+          <h2 className="serif text-2xl text-[#0B1929]">Activity Log</h2>
+          <p className="text-xs text-[#4a5568] mt-1">Who changed what, and when. 🔒 Owners only.</p>
+        </div>
+        <label className="text-xs text-[#4a5568]">Period
+          <select value={days} onChange={(e) => setDays(Number(e.target.value))} className={sel}>
+            <option value={7}>Last 7 days</option><option value={30}>Last 30 days</option><option value={90}>Last 90 days</option><option value={0}>Everything</option>
+          </select>
+        </label>
+        <label className="text-xs text-[#4a5568]">Person
+          <select value={person} onChange={(e) => setPerson(e.target.value)} className={sel}>
+            <option value="">Everyone</option>{people.map(([u, n]) => <option key={u} value={u}>{n}</option>)}
+          </select>
+        </label>
+        <label className="text-xs text-[#4a5568]">Area
+          <select value={area} onChange={(e) => setArea(e.target.value)} className={sel}>
+            <option value="">All areas</option>{Object.entries(AREA_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
+        </label>
+        <label className="text-xs text-[#4a5568] min-w-[180px]">Search
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="HGG-…, client, status…" className={`${sel} w-full`} />
+        </label>
+        <label className="text-xs text-[#4a5568] flex items-center gap-2 pb-2.5">
+          <input type="checkbox" checked={hideSignIns} onChange={(e) => setHideSignIns(e.target.checked)} className="accent-[#C9A84C]" /> Hide sign-ins
+        </label>
+        <button onClick={download} disabled={rows.length === 0} className="border border-[#0B1929] text-[#0B1929] px-4 py-2 text-sm disabled:opacity-50">⬇ CSV</button>
+      </div>
+      {err && <p className="text-red-500 text-sm">{err}</p>}
+      {!entries && !err && <p className="text-[#4a5568] text-sm">Loading…</p>}
+      {entries && rows.length === 0 && <p className="text-[#4a5568] text-sm py-6">Nothing recorded for these filters. The log starts from the day this feature went live.</p>}
+      {rows.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[760px] text-sm">
+            <thead>
+              <tr className="border-b border-[#d4cbbf] text-left text-[#4a5568] text-xs tracking-widest uppercase">
+                <th className="pb-3 pr-3 font-medium">When</th><th className="pb-3 pr-3 font-medium">Who</th>
+                <th className="pb-3 pr-3 font-medium">Item</th><th className="pb-3 font-medium">What changed</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((e, i) => (
+                <tr key={i} className="border-b border-[#d4cbbf]/40 align-top">
+                  <td className="py-3 pr-3 mono text-xs text-[#4a5568] whitespace-nowrap">{whenText(e.at)}</td>
+                  <td className="py-3 pr-3 whitespace-nowrap"><div className="text-[#0B1929]">{e.byName}</div><div className="text-xs text-[#4a5568] mono">{e.by}</div></td>
+                  <td className="py-3 pr-3 whitespace-nowrap">
+                    <div className="text-[10px] uppercase tracking-wider text-[#4a5568]">{AREA_LABEL[e.area]}</div>
+                    <div className={e.area === "shipment" ? "mono text-[#C9A84C]" : "text-[#0B1929]"}>{e.area === "rates" ? "Rate card" : e.target}</div>
+                  </td>
+                  <td className="py-3">
+                    <div className="text-[#0B1929] font-medium">{e.action}{e.ownerOnly && <span className="ml-2 text-[10px] text-[#9a7b2e]">🔒</span>}</div>
+                    {e.details.map((d, j) => <div key={j} className="text-xs text-[#4a5568]">{d}</div>)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }
@@ -2048,7 +2190,7 @@ function EnquiriesInbox({ onCount }: { onCount: (n: number) => void }) {
 
 // ─── Admin Panel ──────────────────────────────────────────────────────────────
 
-type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "reports" | "staff";
+type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "reports" | "staff" | "activity";
 
 export default function AdminPanel({ onExit }: { onExit: () => void }) {
   const [authed, setAuthed] = useState(() => isLoggedIn());
@@ -2086,7 +2228,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
     { id: "enquiries", label: newEnquiries > 0 ? `Enquiries (${newEnquiries})` : "Enquiries", icon: "✉️" },
     { id: "rates", label: "Shipping Rates", icon: "💲" },
     { id: "reports", label: "Reports", icon: "📈" },
-    ...(me.role === "owner" ? [{ id: "staff" as Tab, label: "Staff Accounts", icon: "👥" }] : []),
+    ...(me.role === "owner" ? [{ id: "staff" as Tab, label: "Staff Accounts", icon: "👥" }, { id: "activity" as Tab, label: "Activity Log", icon: "🕘" }] : []),
   ];
 
   return (
@@ -2216,6 +2358,8 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
             <StaffManager me={me} />
           </div>
         )}
+
+        {tab === "activity" && me.role === "owner" && <ActivityLog />}
 
         {tab === "reports" && <ReportsView shipments={shipments} preparedBy={me.name} showProfit={me.role === "owner"} />}
 
