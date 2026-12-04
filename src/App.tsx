@@ -885,7 +885,6 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
     shipDateRaw: "",
     cargo: "",
     receiveBy: "" as "" | "door" | "pickup",
-    packaging: false, warehousing: false,
   });
   const [packages, setPackages] = useState<PackageRow[]>([newPackage(1)]);
 
@@ -951,7 +950,6 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
         cargo: form.cargo,
         notes: extraNote.trim(),
         receiveBy: form.receiveBy === "door" ? "Doorstep delivery" : form.receiveBy === "pickup" ? "Office pick-up" : "",
-        addOns: [form.packaging && "Cargo packaging", form.warehousing && "Cargo warehousing"].filter(Boolean).join(", "),
         packageList: pkgCalc.map((p) => ({ label: p.label.trim(), weight: p.weightNum, quantity: p.qty, dimensions: { l: p.l, w: p.w, h: p.h } })),
       });
       setBooked(who);
@@ -1101,19 +1099,6 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
                   <div className="text-xs text-[#4a5568]">{d}</div>
                 </button>
               ))}
-            </div>
-          </div>
-          <div className="mb-3">
-            <label className={label}>Extra services</label>
-            <div className="flex flex-wrap gap-5">
-              <label className="flex items-center gap-2 text-sm text-[#0B1929] cursor-pointer">
-                <input type="checkbox" checked={form.packaging} onChange={(e) => set({ packaging: e.target.checked })} className="w-4 h-4 accent-[#C9A84C]" />
-                📦 Cargo packaging
-              </label>
-              <label className="flex items-center gap-2 text-sm text-[#0B1929] cursor-pointer">
-                <input type="checkbox" checked={form.warehousing} onChange={(e) => set({ warehousing: e.target.checked })} className="w-4 h-4 accent-[#C9A84C]" />
-                🏭 Cargo warehousing
-              </label>
             </div>
           </div>
         </div>
