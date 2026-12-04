@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { PodViewer, podDate } from "./ProofOfDelivery";
 import { useSiteContact, telHref } from "./siteContact";
-import { waNumber } from "./whatsapp";
+import { waNumber, whatsAppLink } from "./whatsapp";
 import {
   Shipment,
   ClientOverview,
@@ -109,6 +109,11 @@ function PhoneLogin({ onSignedIn }: { onSignedIn: () => void }) {
   };
 
   const office = contact.whatsapp || contact.phone;
+  const forgotLink = whatsAppLink(office, [
+    "Hello Hamsy-G, I need my tracking number to sign in to my account.",
+    phone.trim() ? `My phone number is ${phone.trim()}.` : "My phone number is: ",
+    "My name is: ",
+  ].join("\n"));
   return (
     <form onSubmit={submit} className="space-y-4">
       <div>
@@ -125,10 +130,19 @@ function PhoneLogin({ onSignedIn }: { onSignedIn: () => void }) {
       <button type="submit" disabled={busy} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">
         {busy ? "Checking…" : "Sign In"}
       </button>
-      <p className="text-xs text-[#4a5568]">
-        You'll see every shipment booked with this phone number. Number changed or lost your tracking number?{" "}
-        {office ? <>Call or WhatsApp us on <span className="text-[#0B1929] font-medium whitespace-nowrap">{office}</span>.</> : "Contact our office."}
-      </p>
+      <p className="text-xs text-[#4a5568]">You'll see every shipment booked with this phone number.</p>
+      <div className="border-t border-[#d4cbbf] pt-4">
+        <p className="text-sm text-[#0B1929] font-medium mb-2">Forgot your tracking number?</p>
+        {forgotLink ? (
+          <a href={forgotLink} target="_blank" rel="noopener noreferrer" className="w-full inline-flex items-center justify-center gap-2 py-2.5 text-sm rounded-sm border border-[#25D366] text-[#128C7E] font-medium hover:bg-[#25D366]/10">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="#25D366" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm0 18.2a8.2 8.2 0 0 1-4.2-1.1l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2Zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.3-.4.2-.4.7-1.3.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2 5.2 5.2 0 0 0 1.1 2.8 11.9 11.9 0 0 0 4.6 4c1.7.7 2.4.8 3.2.7.5-.1 1.5-.6 1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.2-.2-.5-.3Z"/></svg>
+            Ask us on WhatsApp
+          </a>
+        ) : (
+          <p className="text-xs text-[#4a5568]">{office ? <>Call us on <span className="text-[#0B1929] font-medium whitespace-nowrap">{office}</span> and we'll send it to you.</> : "Contact our office and we'll send it to you."}</p>
+        )}
+        {forgotLink && <p className="text-[11px] text-[#4a5568] mt-2">Opens WhatsApp with a message to our office already written. We'll reply with your tracking numbers.</p>}
+      </div>
     </form>
   );
 }
