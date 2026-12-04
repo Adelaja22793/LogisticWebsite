@@ -246,7 +246,7 @@ function NavBar({ activePage, onNav, clientSignedIn, onAccount }: { activePage: 
   );
 }
 
-function Hero({ onModal, onNav }: { onModal: (m: Modal) => void; onNav: (p: NavPage) => void }) {
+function Hero({ onModal, onNav, signedIn }: { onModal: (m: Modal) => void; onNav: (p: NavPage) => void; signedIn: boolean }) {
   return (
     <section className="relative min-h-screen flex items-center overflow-hidden bg-[#0B1929]">
       {/* Background image with overlay */}
@@ -283,7 +283,7 @@ function Hero({ onModal, onNav }: { onModal: (m: Modal) => void; onNav: (p: NavP
 
           <div className="flex flex-wrap gap-4">
             <button onClick={() => onModal("enquiry")} className="btn-gold px-8 py-3.5 rounded-sm text-sm">
-              Get a Price & Book
+              {signedIn ? "Get a Price & Book" : "Get a Price"}
             </button>
             <button onClick={() => onModal("track")} className="btn-outline px-8 py-3.5 rounded-sm text-sm">
               Track Shipment
@@ -1148,23 +1148,14 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
           ) : (
             <p className="text-white/40 text-xs border-t border-white/10 pt-4">
               {!rate
-                ? "We don't have a listed rate for this route yet — book it and we'll send you a custom quote."
+                ? "We don't have a listed rate for this route yet — contact us for a custom quote."
                 : "Enter package weights to see an estimate."}
             </p>
           )}
-          <p className="text-white/30 text-[11px] mt-3">Indicative only. Excludes duties, taxes, destination charges and packaging. Your confirmed price comes when you book.</p>
+          <p className="text-white/30 text-[11px] mt-3">Indicative only. Excludes duties, taxes, destination charges and packaging. {signedIn ? "Your confirmed price comes when you book." : "Contact us to confirm your quote."}</p>
         </div>
 
-        {!signedIn ? (
-          <div className="border border-[#d4cbbf] bg-[#F5F0E8]/60 p-5 text-center">
-            <p className="text-sm text-[#0B1929] font-medium mb-1">Ready to ship?</p>
-            <p className="text-xs text-[#4a5568] mb-4">Create a free account to book this shipment and follow it from drop-off to delivery.</p>
-            <div className="grid sm:grid-cols-2 gap-3">
-              <button type="button" onClick={() => onAccount("register")} className="btn-gold py-3 text-sm rounded-sm font-semibold">Register to Book</button>
-              <button type="button" onClick={() => onAccount("signin")} className="py-3 text-sm rounded-sm border border-[#0B1929] text-[#0B1929] font-medium hover:bg-[#0B1929]/5">I have an account: Sign In</button>
-            </div>
-          </div>
-        ) : !confirming ? (
+        {!signedIn ? null : !confirming ? (
           <button type="submit" className="w-full btn-gold py-3 text-sm rounded-sm font-semibold">Book This Shipment</button>
         ) : (
           <div ref={confirmRef} className="border border-[#C9A84C] p-5 scroll-mt-4">
@@ -1828,14 +1819,14 @@ function ChatWidget({ onEnquiry }: { onEnquiry: () => void }) {
 
 // ─── Page Router ──────────────────────────────────────────────────────────────
 
-function PageContent({ page, onModal, onNav }: { page: NavPage; onModal: (m: Modal) => void; onNav: (p: NavPage) => void }) {
+function PageContent({ page, onModal, onNav, clientSignedIn }: { page: NavPage; onModal: (m: Modal) => void; onNav: (p: NavPage) => void; clientSignedIn: boolean }) {
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, [page]);
 
   if (page === "home") return (
     <>
-      <Hero onModal={onModal} onNav={onNav} />
+      <Hero signedIn={clientSignedIn} onModal={onModal} onNav={onNav} />
       <ServicesSection />
       <RatesSection onModal={onModal} />
       <HowItWorksSection />
@@ -1966,7 +1957,7 @@ function App() {
           </div>
         </div>
       ) : (
-        <PageContent page={page} onModal={setModal} onNav={setPage} />
+        <PageContent page={page} onModal={setModal} onNav={setPage} clientSignedIn={clientSignedIn} />
       )}
       <Footer onNav={setPage} onAdmin={() => setAdminMode(true)} />
 
