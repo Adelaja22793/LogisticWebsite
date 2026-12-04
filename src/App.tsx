@@ -4,8 +4,9 @@ import { waNumber } from "./whatsapp";
 import AdminPanel from "./AdminPanel";
 import ClientPortal from "./ClientPortal";
 import BankTransferBox from "./BankTransferBox";
+import { useInvoiceExtras, describeExtra } from "./invoiceExtras";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
-import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, PACKAGING_FEE, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession } from "./adminStore";
+import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession } from "./adminStore";
 
 function naira(n: number): string {
   return "₦" + n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -1169,6 +1170,7 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
   preset?: { shipment: Shipment; email: string; showInvoice?: boolean };
 }) {
   const contact = useSiteContact();
+  const extraDefs = useInvoiceExtras();
   const [refInput, setRefInput] = useState(preset?.shipment.ref ?? "");
   const [emailInput, setEmailInput] = useState(preset?.email ?? "");
   const [shipment, setShipment] = useState<Shipment | null>(preset?.shipment ?? null);
@@ -1247,18 +1249,21 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
 
   // Same maths the server uses to decide the amount charged
   const effectiveExtras: InvoiceExtra[] = paid ? paid.extras : extras;
-  const inv = invoiceTotals(shipment?.estimatedPrice || 0, effectiveExtras);
+  const inv = invoiceTotals(shipment?.estimatedPrice || 0, effectiveExtras, extraDefs);
   const freightSubtotal = inv.freight;
-  const packaging = inv.packaging;
-  const insurance = inv.insurance;
-  const vat = inv.vat;
+  // A paid invoice shows add-ons at the price they were paid at, even if prices changed since.
+  const extraLines = paid?.extraLines ?? inv.lines;
+  const vat = paid?.extraLines ? (freightSubtotal + paid.extraLines.reduce((n, l) => n + l.amount, 0)) * 0.075 : inv.vat;
   const total = paid ? paid.amount : inv.total;
+  // Add-ons to offer: switched-on ones, or (on a paid invoice) the ones that were paid for.
+  const offeredExtras = paid
+    ? (paid.extraLines ?? inv.lines).map((l) => ({ id: l.id, title: l.label, sub: `₦${l.amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`, note: "" }))
+    : extraDefs.filter((d) => d.enabled).map((d) => ({ id: d.id, title: d.label, sub: describeExtra(d), note: d.note }));
 
   const lineItems: [string, number][] = shipment
     ? [
         [`${shipment.service} — ${chargeableKg.toFixed(2)}kg × ₦${perKg.toLocaleString("en-NG", { maximumFractionDigits: 2 })}/kg`, freightSubtotal],
-        ...(packaging > 0 ? [["Professional Packaging", packaging] as [string, number]] : []),
-        ...(insurance > 0 ? [["Cargo Insurance (2%)", insurance] as [string, number]] : []),
+        ...extraLines.map((l) => [l.label, l.amount] as [string, number]),
         ["VAT (7.5%)", vat],
       ]
     : [];
@@ -1439,26 +1444,26 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
           </div>
 
           {/* Add-ons */}
-          <div className="mb-5">
+          {offeredExtras.length > 0 && <div className="mb-5">
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-2">{paid ? "Add-Ons Paid For" : "Optional Add-Ons"}</label>
             <div className="flex flex-col gap-2">
-              {([
-                ["packaging", "Professional Packaging", `${naira(PACKAGING_FEE)} flat`],
-                ["insurance", "Cargo Insurance", "2% of freight"],
-              ] as [InvoiceExtra, string, string][]).filter(([v]) => !paid || paid.extras.includes(v)).map(([v, l, sub]) => (
+              {offeredExtras.map(({ id: v, title: l, sub, note }) => (
                 <label key={v} className={`flex items-center justify-between gap-3 border px-4 py-3 ${paid ? "cursor-default" : "cursor-pointer"} transition-colors ${effectiveExtras.includes(v) ? "border-[#C9A84C] bg-[#C9A84C]/5" : "border-[#d4cbbf] hover:border-[#C9A84C]/50"}`}>
                   <div className="flex items-center gap-3">
                     <div className={`w-4 h-4 flex-shrink-0 border flex items-center justify-center ${effectiveExtras.includes(v) ? "bg-[#C9A84C] border-[#C9A84C]" : "border-[#d4cbbf]"}`}>
                       {effectiveExtras.includes(v) && <span className="text-[#0B1929] text-[10px] font-bold">✓</span>}
                     </div>
-                    <span className="text-[#0B1929] text-sm font-medium">{l}</span>
+                    <span>
+                      <span className="text-[#0B1929] text-sm font-medium block">{l}</span>
+                      {note && <span className="text-[11px] text-[#4a5568] block">{note}</span>}
+                    </span>
                   </div>
                   <span className="text-[#4a5568] text-xs mono">{sub}</span>
                   <input type="checkbox" className="hidden" checked={effectiveExtras.includes(v)} disabled={!!paid} onChange={() => toggleExtra(v)} />
                 </label>
               ))}
             </div>
-          </div>
+          </div>}
 
           {/* Live price breakdown */}
           <div className="bg-[#0B1929] p-4 mb-5">

@@ -320,13 +320,17 @@ function sanitizePackages(v: unknown): ShipmentPackage[] {
   })).filter((p) => p.weight > 0);
 }
 
-type InvoiceExtra = "packaging" | "insurance";
+/** The id of an invoice add-on, e.g. "packaging", "insurance" or a staff-made one like "x-k3j9". */
+type InvoiceExtra = string;
+/** What each chosen add-on cost when the invoice was paid, so old receipts stay correct if prices change. */
+type ExtraLine = { id: string; label: string; amount: number };
 
 type ShipmentPayment = {
   status: "paid";
   method: "paystack" | "offline";
   amount: number; // naira
   extras: InvoiceExtra[];
+  extraLines?: ExtraLine[];
   reference: string;
   paidAt: string;
   channel?: string; // card, bank_transfer, ussd… (Paystack)
@@ -340,6 +344,7 @@ type PaymentRecord = {
   amount: number; // naira
   amountKobo: number;
   extras: InvoiceExtra[];
+  extraLines?: ExtraLine[];
   status: "pending" | "paid" | "failed" | "abandoned" | "amount_mismatch";
   createdAt: string;
   paidAt?: string;
@@ -619,6 +624,16 @@ app.get(`${P}/site-contact`, async (c) => {
   }
 });
 
+// Invoice add-ons customers can tick (packaging, insurance…). Switched-off ones are sent too, so old receipts can show them.
+app.get(`${P}/invoice-extras`, async (c) => {
+  try {
+    return c.json({ extras: await getExtras() });
+  } catch (e) {
+    console.log("GET /invoice-extras failed:", e);
+    return c.json({ error: "Could not load add-ons" }, 500);
+  }
+});
+
 app.get(`${P}/rates`, async (c) => {
   try {
     return c.json({ rates: await getRates() });
@@ -794,21 +809,34 @@ app.post(`${P}/enquiries`, async (c) => {
 
 // ─── Invoice totals & Paystack payments ───────────────────────────────────────
 
-const PACKAGING_FEE = 40000;
 const VAT_RATE = 0.075;
 
-/** Same maths as the customer invoice: estimatedPrice already includes 7.5% VAT on freight. */
-function invoiceTotals(estimatedPrice: number, extras: InvoiceExtra[]) {
-  const freight = estimatedPrice / (1 + VAT_RATE);
-  const packaging = extras.includes("packaging") ? PACKAGING_FEE : 0;
-  const insurance = extras.includes("insurance") ? freight * 0.02 : 0;
-  const vat = (freight + packaging + insurance) * VAT_RATE;
-  const total = Math.round((freight + packaging + insurance + vat) * 100) / 100;
-  return { freight, packaging, insurance, vat, total };
+// ─── Invoice add-ons (staff set them in admin → Invoice Add-ons) ─────────────
+type ExtraDef = { id: string; label: string; kind: "flat" | "percent"; amount: number; enabled: boolean; note?: string };
+const EXTRAS_KEY = "settings:extras";
+const DEFAULT_EXTRAS: ExtraDef[] = [
+  { id: "packaging", label: "Professional Packaging", kind: "flat", amount: 40000, enabled: true },
+  { id: "insurance", label: "Cargo Insurance", kind: "percent", amount: 2, enabled: true },
+];
+async function getExtras(): Promise<ExtraDef[]> {
+  return ((await kv.get(EXTRAS_KEY)) as ExtraDef[] | undefined) ?? DEFAULT_EXTRAS;
 }
 
-const sanitizeExtras = (v: unknown): InvoiceExtra[] =>
-  Array.isArray(v) ? (["packaging", "insurance"] as InvoiceExtra[]).filter((x) => v.includes(x)) : [];
+/** Same maths as the customer invoice: estimatedPrice already includes 7.5% VAT on freight. */
+function invoiceTotals(estimatedPrice: number, extras: InvoiceExtra[], defs: ExtraDef[]) {
+  const freight = estimatedPrice / (1 + VAT_RATE);
+  const lines: ExtraLine[] = defs
+    .filter((d) => extras.includes(d.id))
+    .map((d) => ({ id: d.id, label: d.kind === "percent" ? `${d.label} (${d.amount}%)` : d.label, amount: Math.round((d.kind === "percent" ? freight * d.amount / 100 : d.amount) * 100) / 100 }));
+  const extrasSum = lines.reduce((n, l) => n + l.amount, 0);
+  const vat = (freight + extrasSum) * VAT_RATE;
+  const total = Math.round((freight + extrasSum + vat) * 100) / 100;
+  return { freight, lines, vat, total };
+}
+
+/** Keeps only add-ons that exist and are switched on. */
+const sanitizeExtras = (v: unknown, defs: ExtraDef[]): InvoiceExtra[] =>
+  Array.isArray(v) ? defs.filter((d) => d.enabled && v.includes(d.id)).map((d) => d.id) : [];
 
 const paymentKey = (ref: string) => `payment:${ref}`;
 const PAYSTACK = "https://api.paystack.co";
@@ -847,7 +875,7 @@ async function finalizePayment(reference: string): Promise<PaymentRecord | null>
       const s: Shipment | undefined = await kv.get(key);
       if (s) {
         s.payment = {
-          status: "paid", method: "paystack", amount: record.amount, extras: record.extras,
+          status: "paid", method: "paystack", amount: record.amount, extras: record.extras, extraLines: record.extraLines,
           reference, paidAt: record.paidAt!, channel: record.channel,
         };
         await kv.set(key, s);
@@ -895,12 +923,13 @@ app.post(`${P}/payments/initialize`, async (c) => {
       return c.json({ error: "Invalid return address." }, 400);
     }
 
-    const extras = sanitizeExtras(b.extras);
-    const { total } = invoiceTotals(s.estimatedPrice, extras);
+    const defs = await getExtras();
+    const extras = sanitizeExtras(b.extras, defs);
+    const { total, lines } = invoiceTotals(s.estimatedPrice, extras, defs);
     const reference = `HGGPAY-${Date.now().toString(36).toUpperCase()}-${b64url(crypto.getRandomValues(new Uint8Array(4))).replace(/[-_]/g, "X").toUpperCase()}`;
     const record: PaymentRecord = {
       reference, shipmentRef: s.ref, email, amount: total, amountKobo: Math.round(total * 100),
-      extras, status: "pending", createdAt: new Date().toISOString(),
+      extras, extraLines: lines, status: "pending", createdAt: new Date().toISOString(),
     };
     await kv.set(paymentKey(reference), record);
     // Keep the email for invoices and updates when the shipment didn't have one.
@@ -1903,10 +1932,12 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
       updatedAt: new Date().toISOString(),
     };
     if (b.markPaidOffline) {
-      const extras = sanitizeExtras(b.markPaidOffline.extras);
-      const amount = num(b.markPaidOffline.amount) || invoiceTotals(existing.estimatedPrice || 0, extras).total;
+      const defs = await getExtras();
+      const extras = sanitizeExtras(b.markPaidOffline.extras, defs);
+      const t = invoiceTotals(existing.estimatedPrice || 0, extras, defs);
+      const amount = num(b.markPaidOffline.amount) || t.total;
       updated.payment = {
-        status: "paid", method: "offline", amount, extras,
+        status: "paid", method: "offline", amount, extras, extraLines: t.lines,
         reference: str(b.markPaidOffline.reference, 80) || "OFFLINE",
         paidAt: new Date().toISOString(), recordedBy: who(c),
       };
@@ -2065,6 +2096,44 @@ app.delete(`${P}/admin/shipments/:ref`, async (c) => {
   } catch (e) {
     console.log("DELETE /admin/shipments failed:", e);
     return c.json({ error: "Could not delete shipment" }, 500);
+  }
+});
+
+app.put(`${P}/admin/invoice-extras`, async (c) => {
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    if (!Array.isArray(b.extras)) return c.json({ error: "extras must be a list" }, 400);
+    const seen = new Set<string>();
+    const next: ExtraDef[] = [];
+    for (const x of b.extras.slice(0, 12)) {
+      const label = str(x?.label, 60);
+      const kind = x?.kind === "percent" ? "percent" : "flat";
+      const amount = Math.round(num(x?.amount) * 100) / 100;
+      let id = str(x?.id, 30).replace(/[^a-z0-9-]/gi, "").toLowerCase() || `x-${Date.now().toString(36)}${next.length}`;
+      if (seen.has(id)) id = `${id}-${next.length}`;
+      seen.add(id);
+      if (!label) return c.json({ error: "Every add-on needs a name" }, 400);
+      if (!(amount > 0)) return c.json({ error: `Enter a price for "${label}"` }, 400);
+      if (kind === "percent" && amount > 100) return c.json({ error: `"${label}" can't be more than 100%` }, 400);
+      next.push({ id, label, kind, amount, enabled: x?.enabled !== false, ...(str(x?.note, 140) && { note: str(x?.note, 140) }) });
+    }
+    const before = await getExtras();
+    await kv.set(EXTRAS_KEY, next);
+    const show = (d: ExtraDef) => `${d.label}: ${d.kind === "percent" ? `${d.amount}% of freight` : fmtNaira(d.amount)}${d.enabled ? "" : " (off)"}`;
+    const prev = new Map(before.map((d) => [d.id, d]));
+    const changes: string[] = [];
+    for (const d of next) {
+      const o = prev.get(d.id);
+      if (!o) changes.push(`Added ${show(d)}`);
+      else if (show(o) !== show(d)) changes.push(`${show(o)} → ${show(d)}`);
+      prev.delete(d.id);
+    }
+    for (const o of prev.values()) changes.push(`Removed ${o.label}`);
+    if (changes.length) await logBy(c, "rates", "EXTRAS", "Changed invoice add-ons", changes);
+    return c.json({ extras: next });
+  } catch (e) {
+    console.log("PUT /admin/invoice-extras failed:", e);
+    return c.json({ error: "Could not save add-ons" }, 500);
   }
 });
 

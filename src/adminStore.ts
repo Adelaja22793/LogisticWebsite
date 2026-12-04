@@ -1,3 +1,4 @@
+import { getInvoiceExtras, type ExtraDef } from "./invoiceExtras";
 // Shared data layer — talks to the Supabase edge function (supabase/functions/server).
 // Shipments and rates live in the database, so every device sees the same data.
 // Staff actions send a signed session token; the admin password never ships to the browser.
@@ -78,29 +79,37 @@ export type PodImages = { photo?: string; signature?: string };
 /** What staff send to record proof of delivery. undefined image = keep the existing one, null = remove it. */
 export type DeliveryInput = { receivedBy: string; note: string; photo?: string | null; signature?: string | null };
 
-export type InvoiceExtra = "packaging" | "insurance";
+/** The id of an invoice add-on (see invoiceExtras.ts). */
+export type InvoiceExtra = string;
+/** What each add-on cost when the invoice was paid. */
+export type ExtraLine = { id: string; label: string; amount: number };
 
 export type ShipmentPayment = {
   status: "paid";
   method: "paystack" | "offline";
   amount: number;
   extras: InvoiceExtra[];
+  extraLines?: ExtraLine[];
   reference: string;
   paidAt: string;
   channel?: string;
   recordedBy?: string;
 };
 
-export const PACKAGING_FEE = 40000;
-
 /** Invoice maths — must match invoiceTotals() on the server, which decides the amount actually charged. */
-export function invoiceTotals(estimatedPrice: number, extras: InvoiceExtra[]) {
+export function invoiceTotals(estimatedPrice: number, extras: InvoiceExtra[], defs: ExtraDef[] = getInvoiceExtras()) {
   const freight = estimatedPrice / 1.075;
-  const packaging = extras.includes("packaging") ? PACKAGING_FEE : 0;
-  const insurance = extras.includes("insurance") ? freight * 0.02 : 0;
-  const vat = (freight + packaging + insurance) * 0.075;
-  const total = Math.round((freight + packaging + insurance + vat) * 100) / 100;
-  return { freight, packaging, insurance, vat, total };
+  const lines: ExtraLine[] = defs
+    .filter((d) => extras.includes(d.id))
+    .map((d) => ({ id: d.id, label: d.kind === "percent" ? `${d.label} (${d.amount}%)` : d.label, amount: Math.round((d.kind === "percent" ? freight * d.amount / 100 : d.amount) * 100) / 100 }));
+  const extrasSum = lines.reduce((n, l) => n + l.amount, 0);
+  const vat = (freight + extrasSum) * 0.075;
+  const total = Math.round((freight + extrasSum + vat) * 100) / 100;
+  return { freight, lines, vat, total };
+}
+
+export async function saveInvoiceExtras(extras: ExtraDef[]): Promise<ExtraDef[]> {
+  return (await request<{ extras: ExtraDef[] }>("/admin/invoice-extras", { method: "PUT", body: JSON.stringify({ extras }) }, true)).extras;
 }
 
 export type ShipmentPackage = {

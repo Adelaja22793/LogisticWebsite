@@ -55,6 +55,7 @@ import {
 } from "./adminStore";
 import DataTable, { type Column } from "./DataTable";
 import BackupPanel, { BackupReminder } from "./BackupPanel";
+import ExtrasManager from "./ExtrasManager";
 import AdminShell, { type IconName, type ShellNavItem } from "./AdminShell";
 import { useSiteContact, setSiteContact, getSiteContact, type SiteContact } from "./siteContact";
 import { waNumber, whatsAppLink, whatsAppText } from "./whatsapp";
@@ -2845,7 +2846,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
       { id: "enquiries", label: "Enquiries", icon: "inbox", badge: newEnquiries || undefined },
     ] },
     { title: "Business", items: [
-      { id: "rates", label: "Shipping Rates", icon: "tag" },
+      { id: "rates", label: "Rates & Add-ons", icon: "tag" },
       { id: "reports", label: "Reports", icon: "chart" },
     ] },
     { title: "Settings", items: [
@@ -2919,7 +2920,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
               <div className="grid md:grid-cols-4 gap-5">
                 {[
                   ["1. Register", "Fill in client details, cargo, dimensions & quantity. A tracking reference is auto-generated."],
-                  ["2. Set Rates", "Update shipping rates in the Shipping Rates tab — changes reflect immediately on the website."],
+                  ["2. Set Rates", "Update shipping rates and invoice add-ons in Rates & Add-ons. Changes show on the website straight away."],
                   ["3. Share Ref", "Give the tracking reference to the client so they can monitor their shipment online."],
                   ["4. Update Status", "As the cargo moves, tick off journey steps in All Shipments → Update."],
                 ].map(([t, d]) => (
@@ -2981,8 +2982,13 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
         {tab === "backup" && isOwner && <BackupPanel />}
 
         {tab === "rates" && (
-          <div className="bg-white border border-[#d4cbbf] p-8">
-            <RatesManager />
+          <div className="space-y-6">
+            <div className="bg-white border border-[#d4cbbf] p-8">
+              <RatesManager />
+            </div>
+            <div className="bg-white border border-[#d4cbbf] p-6 sm:p-8">
+              <ExtrasManager />
+            </div>
           </div>
         )}
       </div>
