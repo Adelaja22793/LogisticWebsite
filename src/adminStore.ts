@@ -37,6 +37,8 @@ export type Shipment = {
   delivery?: ShipmentDelivery;
   /** What the shipment cost the business. Only sent to owners. */
   costs?: ShipmentCost[];
+  /** Optional batch / container / airway bill number. */
+  batch?: string;
 };
 
 export type ShipmentCost = { label: string; amount: number };
@@ -309,7 +311,7 @@ export async function createShipment(
 
 export async function updateShipment(
   ref: string,
-  updates: Partial<Pick<Shipment, "steps" | "status" | "location" | "eta" | "costs">> & { delivery?: DeliveryInput | null },
+  updates: Partial<Pick<Shipment, "steps" | "status" | "location" | "eta" | "costs" | "batch">> & { delivery?: DeliveryInput | null; bulk?: boolean },
   notifyClient = true
 ): Promise<{ shipment: Shipment; notified: NotifyResult }> {
   const r = await request<{ shipment: Shipment; notified?: NotifyResult }>(

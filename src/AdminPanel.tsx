@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { shrinkImage, SignaturePad, PodViewer, podDate } from "./ProofOfDelivery";
-import { buildWaybillHtml, buildLabelsHtml, type Receiver } from "./waybill";
+import { buildWaybillHtml, buildLabelsHtml, buildManyLabelsHtml, type Receiver } from "./waybill";
 import {
   loadShipments,
   createShipment,
@@ -205,6 +205,7 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
     etaRaw: "",   // YYYY-MM-DD for the input
     eta: "",      // formatted display string
     location: "HGG Warehouse, Lagos",
+    batch: "",
     estimatedPrice: 0,
     rateId: "",
   };
@@ -242,6 +243,7 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
       dimensions: packages[0].dimensions,
       packages,
       cargoDesc: form.cargoDesc,
+      ...(form.batch.trim() && { batch: form.batch.trim() }),
       eta: form.eta,
       location: form.location,
       estimatedPrice: pricing.total,
@@ -472,6 +474,10 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
             placeholder="Contents, packaging type, hazardous material declarations..."
           />
         </div>
+        <div className="mb-4">
+          <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Batch / Container No. (optional)</label>
+          <input value={form.batch} onChange={(e) => setForm({ ...form, batch: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="e.g. MSKU-4471 or airway bill 125-1234 5675" />
+        </div>
         <div>
           <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Current Location *</label>
           <input required value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="e.g. HGG Warehouse, Lagos" />
@@ -572,6 +578,7 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
   const [status, setStatus] = useState(shipment.status);
   const [location, setLocation] = useState(shipment.location);
   const [eta, setEta] = useState(shipment.eta);
+  const [batch, setBatch] = useState(shipment.batch ?? "");
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState("");
@@ -638,7 +645,7 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
         : showPod && podTouched ? { receivedBy, note: podNote, photo, signature } : undefined;
       const { notified: mail } = await updateShipment(
         shipment.ref,
-        { steps, status, location, eta, ...(delivery !== undefined && { delivery }), ...(isOwner && costsChanged && { costs: cleanCosts(costRows) }) },
+        { steps, status, location, eta, ...(batch.trim() !== (shipment.batch ?? "") && { batch: batch.trim() }), ...(delivery !== undefined && { delivery }), ...(isOwner && costsChanged && { costs: cleanCosts(costRows) }) },
         notifyClient
       );
       setNotified(mail);
@@ -711,6 +718,11 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">ETA</label>
             <input value={eta} onChange={(e) => setEta(e.target.value)} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="e.g. 15 Sep 2026" />
+          </div>
+
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Batch / Container No.</label>
+            <input value={batch} onChange={(e) => setBatch(e.target.value)} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="Optional, e.g. MSKU-4471" />
           </div>
 
           {showPod && (
@@ -1020,6 +1032,136 @@ function PrintDocsDialog({ shipment, onClose, initial = "waybill" }: { shipment:
   );
 }
 
+// ─── Bulk update ─────────────────────────────────────────────────────────────
+
+function BulkUpdateDialog({ shipments, onClose, onDone, onFinished }: {
+  shipments: Shipment[]; onClose: () => void; onDone: () => void; onFinished: () => void;
+}) {
+  const [status, setStatus] = useState("");
+  const [location, setLocation] = useState("");
+  const [eta, setEta] = useState("");
+  const [batch, setBatch] = useState("");
+  const [step, setStep] = useState("");
+  const [notifyClient, setNotifyClient] = useState(true);
+  const [running, setRunning] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [result, setResult] = useState<{ ok: number; failed: { ref: string; error: string }[]; emailed: number } | null>(null);
+
+  const withEmail = shipments.filter((s) => VALID_EMAIL.test((s.clientEmail || "").trim())).length;
+  const nothing = !status && !location.trim() && !eta.trim() && !batch.trim() && !step;
+  const today = new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+
+  /** Ticks the chosen step and any earlier unticked ones, dated today. */
+  const stepsFor = (s: Shipment) => {
+    const idx = s.steps.findIndex((x) => x.label === step);
+    if (idx < 0) return undefined;
+    return s.steps.map((x, i) => (i <= idx && !x.done ? { ...x, done: true, date: today } : x));
+  };
+
+  const run = async () => {
+    setRunning(true); setProgress(0);
+    const failed: { ref: string; error: string }[] = [];
+    let ok = 0, emailed = 0, done = 0;
+    const queue = [...shipments];
+    const worker = async () => {
+      for (let s = queue.shift(); s; s = queue.shift()) {
+        const steps = step ? stepsFor(s) : undefined;
+        try {
+          const { notified } = await updateShipment(s.ref, {
+            ...(status && { status }),
+            ...(location.trim() && { location: location.trim() }),
+            ...(eta.trim() && { eta: eta.trim() }),
+            ...(batch.trim() && { batch: batch.trim() }),
+            ...(steps && { steps }),
+            bulk: true,
+          }, notifyClient);
+          ok++;
+          if (notified?.ok) emailed++;
+        } catch (e) {
+          failed.push({ ref: s.ref, error: e instanceof Error ? e.message : "Failed" });
+        }
+        setProgress(++done);
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]); // three at a time
+    setResult({ ok, failed, emailed });
+    setRunning(false);
+    onDone();
+  };
+
+  const field = "w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white";
+  return (
+    <div className="fixed inset-0 z-[200] bg-[#0B1929]/80 backdrop-blur-sm flex items-center justify-center p-4" onClick={running ? undefined : onClose}>
+      <div className="bg-white w-full max-w-xl max-h-[90vh] overflow-y-auto" role="dialog" aria-label="Update selected shipments" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-6 py-4 border-b border-[#d4cbbf] sticky top-0 bg-white z-10">
+          <div>
+            <div className="serif text-lg text-[#0B1929]">Update {shipments.length} shipment{shipments.length === 1 ? "" : "s"}</div>
+            <div className="text-xs text-[#4a5568]">Only the fields you fill in are changed. Blank fields keep each shipment's own value.</div>
+          </div>
+          {!running && <button onClick={onClose} className="text-2xl text-[#4a5568] leading-none" aria-label="Close">&times;</button>}
+        </div>
+        {result ? (
+          <div className="p-6 space-y-4">
+            <div className={`border px-4 py-3 text-sm ${result.failed.length ? "border-amber-200 bg-amber-50 text-amber-800" : "border-green-200 bg-green-50 text-green-800"}`}>
+              ✓ {result.ok} shipment{result.ok === 1 ? "" : "s"} updated{notifyClient ? ` · ${result.emailed} customer${result.emailed === 1 ? "" : "s"} emailed` : ""} · recorded in the Activity Log
+            </div>
+            {result.failed.length > 0 && (
+              <div className="text-sm">
+                <div className="text-red-600 font-medium mb-1">{result.failed.length} could not be updated:</div>
+                {result.failed.map((f) => <div key={f.ref} className="text-xs"><span className="mono">{f.ref}</span> · {f.error}</div>)}
+              </div>
+            )}
+            <button onClick={onFinished} className="btn-gold w-full py-3 text-sm rounded-sm font-semibold">Done</button>
+          </div>
+        ) : (
+          <div className="p-6 space-y-4">
+            <div>
+              <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">New status</label>
+              <select value={status} onChange={(e) => setStatus(e.target.value)} className={field}>
+                <option value="">Keep each shipment's status</option>{STATUS_OPTIONS.map((o) => <option key={o}>{o}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Current location</label>
+              <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Leave blank to keep" className={field} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">ETA</label>
+                <input value={eta} onChange={(e) => setEta(e.target.value)} placeholder="Leave blank to keep" className={field} />
+              </div>
+              <div>
+                <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Batch / container</label>
+                <input value={batch} onChange={(e) => setBatch(e.target.value)} placeholder="Leave blank to keep" className={field} />
+              </div>
+            </div>
+            <div>
+              <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Journey step</label>
+              <select value={step} onChange={(e) => setStep(e.target.value)} className={field}>
+                <option value="">Don't change journey steps</option>
+                {STEP_LABELS.map((l) => <option key={l} value={l}>Tick "{l}" (and earlier steps) with today's date</option>)}
+              </select>
+            </div>
+            <label className={`flex items-start gap-3 bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-3 text-sm ${withEmail ? "cursor-pointer" : "opacity-60"}`}>
+              <input type="checkbox" className="mt-0.5 w-4 h-4 accent-[#C9A84C]" checked={withEmail > 0 && notifyClient} disabled={!withEmail} onChange={(e) => setNotifyClient(e.target.checked)} />
+              <span>
+                <span className="text-[#0B1929] font-medium">Email each customer about this update</span>
+                <span className="block text-xs text-[#4a5568] mt-0.5">{withEmail} of {shipments.length} have an email address · only sent when status, location or ETA changes</span>
+              </span>
+            </label>
+            <div className="bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-2 max-h-36 overflow-y-auto text-xs space-y-0.5">
+              {shipments.map((s) => <div key={s.ref}><span className="mono text-[#C9A84C]">{s.ref}</span> · {s.clientName} · <span className="text-[#4a5568]">{s.status}</span></div>)}
+            </div>
+            <button onClick={run} disabled={running || nothing} className="btn-gold w-full py-3 text-sm rounded-sm font-semibold disabled:opacity-50">
+              {running ? `Updating… ${progress} of ${shipments.length}` : nothing ? "Choose at least one change" : `Update ${shipments.length} Shipment${shipments.length === 1 ? "" : "s"}`}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ─── Shipment Table ───────────────────────────────────────────────────────────
 
 function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefresh: () => void }) {
@@ -1036,11 +1178,37 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
     loadPod(s.ref).then(setPodImages).catch((e) => setPodErr(e instanceof Error ? e.message : "Could not load proof of delivery."));
   };
 
+  const [statusFilter, setStatusFilter] = useState("");
+  const [countryFilter, setCountryFilter] = useState("");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkLabels, setBulkLabels] = useState<string | null>(null);
+  const bulkFrame = useRef<HTMLIFrameElement>(null);
+
+  const q = search.trim().toLowerCase();
+  const countries = [...new Set(shipments.map(countryOfShipment))].filter(Boolean).sort();
+  const statuses = [...new Set(shipments.map((s) => s.status))].sort();
   const filtered = shipments.filter((s) =>
-    s.ref.toLowerCase().includes(search.toLowerCase()) ||
-    s.clientName.toLowerCase().includes(search.toLowerCase()) ||
-    s.destination.toLowerCase().includes(search.toLowerCase())
+    (!statusFilter || s.status === statusFilter) &&
+    (!countryFilter || countryOfShipment(s) === countryFilter) &&
+    (!q || [s.ref, s.clientName, s.destination, s.batch ?? "", s.clientPhone].some((v) => v.toLowerCase().includes(q)))
   );
+  const chosen = shipments.filter((s) => selected.has(s.ref));
+  const allShownSelected = filtered.length > 0 && filtered.every((s) => selected.has(s.ref));
+  const toggleOne = (ref: string) => setSelected((cur) => { const n = new Set(cur); if (n.has(ref)) n.delete(ref); else n.add(ref); return n; });
+  const toggleAllShown = () => setSelected((cur) => {
+    const n = new Set(cur);
+    if (allShownSelected) filtered.forEach((s) => n.delete(s.ref)); else filtered.forEach((s) => n.add(s.ref));
+    return n;
+  });
+  const printSelectedLabels = () => {
+    const list = chosen.map((shipment) => {
+      let receiver: Receiver = { name: "", phone: "", address: "" };
+      try { const v = localStorage.getItem(RECEIVER_KEY(shipment.ref)); if (v) receiver = JSON.parse(v); } catch { /* ignore */ }
+      return { shipment, receiver };
+    });
+    setBulkLabels(buildManyLabelsHtml(list));
+  };
 
   const handleDelete = async (ref: string) => {
     try {
@@ -1061,19 +1229,36 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
 
   return (
     <>
-      <div className="mb-4">
-        <input value={search} onChange={(e) => setSearch(e.target.value)} className="px-4 py-2.5 border border-[#d4cbbf] text-sm rounded-sm w-full md:w-72" placeholder="Search by ref, client, or destination…" />
+      <div className="mb-4 flex flex-wrap gap-3">
+        <input value={search} onChange={(e) => setSearch(e.target.value)} className="px-4 py-2.5 border border-[#d4cbbf] text-sm rounded-sm w-full md:w-72" placeholder="Search ref, client, destination, batch…" />
+        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} aria-label="Filter by status" className="px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white">
+          <option value="">All statuses</option>{statuses.map((o) => <option key={o}>{o}</option>)}
+        </select>
+        <select value={countryFilter} onChange={(e) => setCountryFilter(e.target.value)} aria-label="Filter by destination" className="px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white">
+          <option value="">All destinations</option>{countries.map((o) => <option key={o}>{o}</option>)}
+        </select>
       </div>
+      {selected.size > 0 && (
+        <div className="bg-[#0B1929] text-white flex flex-wrap items-center gap-3 px-4 py-3 mb-4 sticky top-0 z-10">
+          <span className="text-[#C9A84C] font-semibold text-sm">{selected.size} selected</span>
+          <button onClick={() => setBulkOpen(true)} className="btn-gold px-4 py-2 text-sm rounded-sm">Update selected</button>
+          <button onClick={printSelectedLabels} className="border border-white/30 px-4 py-2 text-sm rounded-sm hover:bg-white/10">🖨 Print labels</button>
+          <button onClick={() => setSelected(new Set())} className="ml-auto border border-white/30 px-4 py-2 text-sm rounded-sm hover:bg-white/10">Clear</button>
+        </div>
+      )}
       {filtered.length === 0 ? (
         <div className="text-center py-16 text-[#4a5568] text-sm">
           <div className="text-4xl mb-3">📦</div>
-          {search ? "No matching shipments." : "No shipments registered yet."}
+          {search || statusFilter || countryFilter ? "No matching shipments." : "No shipments registered yet."}
         </div>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[900px] text-sm">
             <thead>
               <tr className="border-b border-[#d4cbbf]">
+                <th className="pb-3 pr-3 w-8">
+                  <input type="checkbox" checked={allShownSelected} onChange={toggleAllShown} aria-label="Select all shown shipments" className="w-4 h-4 accent-[#C9A84C] cursor-pointer" />
+                </th>
                 {["Reference", "Client", "Route", "Service", "Weight / Qty", "Est. Price", ...(showProfit ? ["Profit"] : []), "Status", "ETA", "Actions"].map((h) => (
                   <th key={h} className="text-left text-[#4a5568] text-xs tracking-widest uppercase pb-3 font-medium pr-3">{h}</th>
                 ))}
@@ -1081,8 +1266,14 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
             </thead>
             <tbody>
               {filtered.map((s) => (
-                <tr key={s.ref} className="border-b border-[#d4cbbf]/40 hover:bg-[#F5F0E8] transition-colors">
-                  <td className="py-3 pr-3 mono text-[#C9A84C] font-medium">{s.ref}</td>
+                <tr key={s.ref} className={`border-b border-[#d4cbbf]/40 hover:bg-[#F5F0E8] transition-colors ${selected.has(s.ref) ? "bg-[#faf5e8]" : ""}`}>
+                  <td className="py-3 pr-3">
+                    <input type="checkbox" checked={selected.has(s.ref)} onChange={() => toggleOne(s.ref)} aria-label={`Select ${s.ref}`} className="w-4 h-4 accent-[#C9A84C] cursor-pointer" />
+                  </td>
+                  <td className="py-3 pr-3 mono text-[#C9A84C] font-medium">
+                    {s.ref}
+                    {s.batch && <div className="text-[10px] text-[#4a5568] font-normal">📦 {s.batch}</div>}
+                  </td>
                   <td className="py-3 pr-3">
                     <div className="text-[#0B1929] font-medium">{s.clientName}</div>
                     <div className="text-[#4a5568] text-xs">{s.clientPhone}</div>
@@ -1141,6 +1332,24 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
       )}
       {editing && <StatusEditor shipment={editing} onSaved={onRefresh} onClose={() => setEditing(null)} />}
       {printing && <PrintDocsDialog shipment={printing} onClose={() => setPrinting(null)} />}
+      {bulkOpen && (
+        <BulkUpdateDialog
+          shipments={chosen}
+          onClose={() => setBulkOpen(false)}
+          onDone={() => { onRefresh(); }}
+          onFinished={() => { setBulkOpen(false); setSelected(new Set()); }}
+        />
+      )}
+      {bulkLabels && (
+        <div className="fixed inset-0 z-[250] bg-black/60 flex flex-col" role="dialog" aria-label="Labels for selected shipments">
+          <div className="bg-[#0B1929] px-4 py-3 flex items-center gap-3">
+            <div className="text-white text-sm font-semibold mr-auto">Labels · {chosen.length} shipment{chosen.length === 1 ? "" : "s"}</div>
+            <button onClick={() => bulkFrame.current?.contentWindow?.print()} className="btn-gold px-4 py-2 text-sm rounded-sm">🖨 Print / Save as PDF</button>
+            <button onClick={() => setBulkLabels(null)} className="border border-white/30 text-white px-4 py-2 text-sm rounded-sm hover:bg-white/10">Close</button>
+          </div>
+          <iframe ref={bulkFrame} title="Labels preview" srcDoc={bulkLabels} className="flex-1 bg-white m-4 shadow-xl" />
+        </div>
+      )}
       {podFor && (
         <PodViewer refNo={podFor.ref} delivery={podFor.delivery} images={podImages} loading={!podImages && !podErr} error={podErr} onClose={() => setPodFor(null)} />
       )}

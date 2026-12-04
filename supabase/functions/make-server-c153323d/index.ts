@@ -94,6 +94,8 @@ type Shipment = {
   delivery?: ShipmentDelivery;
   /** What the shipment cost us. Owner-only: stripped for staff and never sent to customers. */
   costs?: ShipmentCost[];
+  /** Optional batch / container / airway bill number, used to find and update shipments together. */
+  batch?: string;
   createdBy?: string;
   updatedBy?: string;
   updatedAt?: string;
@@ -1535,6 +1537,7 @@ app.post(`${P}/admin/shipments`, async (c) => {
       dimensions: first ? first.dimensions : { l: num(b.dimensions?.l), w: num(b.dimensions?.w), h: num(b.dimensions?.h) },
       ...(packages.length > 0 && { packages }),
       cargoDesc: str(b.cargoDesc, 2000),
+      ...(str(b.batch, 60) && { batch: str(b.batch, 60) }),
       status: "Shipment Received",
       location: str(b.location, 200) || origin,
       eta: str(b.eta, 40),
@@ -1569,6 +1572,7 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
       ...(b.status !== undefined && { status: str(b.status, 100) }),
       ...(b.location !== undefined && { location: str(b.location, 200) }),
       ...(b.eta !== undefined && { eta: str(b.eta, 40) }),
+      ...(b.batch !== undefined && { batch: str(b.batch, 60) }),
       ...(b.steps !== undefined && { steps: sanitizeSteps(b.steps) }),
       updatedBy: who(c),
       updatedAt: new Date().toISOString(),
@@ -1620,6 +1624,8 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
     if (updated.status !== existing.status) details.push(changeLine("Status", existing.status, updated.status));
     if (updated.location !== existing.location) details.push(changeLine("Location", existing.location, updated.location));
     if (updated.eta !== existing.eta) details.push(changeLine("ETA", existing.eta, updated.eta));
+    if ((updated.batch || "") !== (existing.batch || "")) details.push(changeLine("Batch / container", existing.batch || "", updated.batch || ""));
+    if (b.bulk === true && details.length) details.push("Part of a bulk update");
     if (b.steps !== undefined) {
       const was = new Map((existing.steps ?? []).map((st) => [st.label, st.done]));
       for (const st of updated.steps ?? []) {

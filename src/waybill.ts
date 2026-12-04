@@ -166,7 +166,7 @@ ${pk.map((p, i) => `<tr><td>${i + 1}</td><td>${esc(p.label || `Package ${i + 1}`
 
 // ─── Labels ──────────────────────────────────────────────────────────────────
 
-export function buildLabelsHtml(s: Shipment, receiver: Receiver): string {
+function labelPages(s: Shipment, receiver: Receiver): string {
   const pk = getPackages(s);
   const t = packageTotals(pk, s.service);
   const pieces: { label: string; weight: number }[] = [];
@@ -198,8 +198,11 @@ export function buildLabelsHtml(s: Shipment, receiver: Receiver): string {
   <div class="row bcw">${bc}<div class="ref">${esc(s.ref)}</div></div>
 </div>`;
 
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Labels ${esc(s.ref)}</title>
-<style>
+  return pieces.map(label).join("");
+
+}
+
+const LABEL_STYLE = `
 @page{size:100mm 150mm;margin:0}
 *{box-sizing:border-box}
 body{margin:0;font-family:Arial,Helvetica,sans-serif;color:#000;background:#e5e7eb}
@@ -224,5 +227,14 @@ body{margin:0;font-family:Arial,Helvetica,sans-serif;color:#000;background:#e5e7
 .bc{width:100%;height:18mm;display:block}
 .ref{font-family:'Courier New',monospace;font-weight:bold;font-size:16px;letter-spacing:3px;margin-top:1mm}
 .muted{color:#555;font-weight:normal}
-</style></head><body>${pieces.map(label).join("")}</body></html>`;
+`;
+
+export function buildLabelsHtml(s: Shipment, receiver: Receiver): string {
+  return buildManyLabelsHtml([{ shipment: s, receiver }]);
+}
+
+/** Labels for several shipments in one print job. */
+export function buildManyLabelsHtml(list: { shipment: Shipment; receiver: Receiver }[]): string {
+  const title = list.length === 1 ? `Labels ${list[0].shipment.ref}` : `Labels (${list.length} shipments)`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${LABEL_STYLE}</style></head><body>${list.map((x) => labelPages(x.shipment, x.receiver)).join("")}</body></html>`;
 }
