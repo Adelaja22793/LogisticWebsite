@@ -1,7 +1,33 @@
+// Hamsy-G backend — single-file version for the Supabase dashboard editor.
+// Function name MUST be: make-server-c153323d
+
 import { Hono } from "npm:hono";
 import { cors } from "npm:hono/cors";
 import { logger } from "npm:hono/logger";
-import * as kv from "./kv_store.tsx";
+// ─── Database (key-value table kv_store_c153323d) ────────────────────────────
+import { createClient } from "jsr:@supabase/supabase-js@2.49.8";
+const db = () => createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+const TABLE = "kv_store_c153323d";
+const kv = {
+  async get(key: string): Promise<any> {
+    const { data, error } = await db().from(TABLE).select("value").eq("key", key).maybeSingle();
+    if (error) throw new Error(error.message);
+    return data?.value;
+  },
+  async set(key: string, value: any): Promise<void> {
+    const { error } = await db().from(TABLE).upsert({ key, value });
+    if (error) throw new Error(error.message);
+  },
+  async del(key: string): Promise<void> {
+    const { error } = await db().from(TABLE).delete().eq("key", key);
+    if (error) throw new Error(error.message);
+  },
+  async getByPrefix(prefix: string): Promise<any[]> {
+    const { data, error } = await db().from(TABLE).select("key, value").like("key", prefix + "%");
+    if (error) throw new Error(error.message);
+    return data?.map((d) => d.value) ?? [];
+  },
+};
 
 // ─── Setup ────────────────────────────────────────────────────────────────────
 //
@@ -15,6 +41,8 @@ import * as kv from "./kv_store.tsx";
 //                         Changing it signs everyone out immediately.
 //   RESEND_API_KEY      – enables email notifications for website enquiries (resend.com).
 //   NOTIFY_EMAIL        – where enquiry emails go (default below).
+//   PAYSTACK_SECRET_KEY – enables online invoice payment (dashboard.paystack.com → Settings → API Keys).
+//                         Use the sk_test_… key while testing, then switch to sk_live_….
 //   ANTHROPIC_API_KEY   – enables the website chat assistant (console.anthropic.com).
 //   CHAT_MODEL          – optional model override (default: claude-haiku-4-5-20251001).
 //   MAIL_FROM           – sender, e.g. "Hamsy-G Website <noreply@yourdomain.com>".
@@ -25,14 +53,14 @@ import * as kv from "./kv_store.tsx";
 // never stored — only a salted PBKDF2-SHA256 hash.
 
 const P = "/make-server-c153323d";
-const app = new Hono<{ Variables: { session: Session } }>();
+const app = new Hono<{ Variables: { session: Session; clientEmail: string } }>();
 
 app.use("*", logger(console.log));
 app.use(
   "/*",
   cors({
     origin: "*",
-    allowHeaders: ["Content-Type", "Authorization", "X-Admin-Token"],
+    allowHeaders: ["Content-Type", "Authorization", "X-Admin-Token", "X-Client-Token"],
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     exposeHeaders: ["Content-Length"],
     maxAge: 600,
@@ -62,6 +90,7 @@ type Shipment = {
   steps: ShipmentStep[];
   estimatedPrice: number;
   packages?: ShipmentPackage[];
+  payment?: ShipmentPayment;
   createdBy?: string;
   updatedBy?: string;
   updatedAt?: string;
@@ -78,6 +107,32 @@ function sanitizePackages(v: unknown): ShipmentPackage[] {
     dimensions: { l: num(p?.dimensions?.l), w: num(p?.dimensions?.w), h: num(p?.dimensions?.h) },
   })).filter((p) => p.weight > 0);
 }
+
+type InvoiceExtra = "packaging" | "insurance";
+
+type ShipmentPayment = {
+  status: "paid";
+  method: "paystack" | "offline";
+  amount: number; // naira
+  extras: InvoiceExtra[];
+  reference: string;
+  paidAt: string;
+  channel?: string; // card, bank_transfer, ussd… (Paystack)
+  recordedBy?: string; // staff username for offline payments
+};
+
+type PaymentRecord = {
+  reference: string;
+  shipmentRef: string;
+  email: string;
+  amount: number; // naira
+  amountKobo: number;
+  extras: InvoiceExtra[];
+  status: "pending" | "paid" | "failed" | "abandoned" | "amount_mismatch";
+  createdAt: string;
+  paidAt?: string;
+  channel?: string;
+};
 
 type Role = "owner" | "staff";
 
@@ -478,6 +533,169 @@ app.post(`${P}/enquiries`, async (c) => {
   }
 });
 
+// ─── Invoice totals & Paystack payments ───────────────────────────────────────
+
+const PACKAGING_FEE = 40000;
+const VAT_RATE = 0.075;
+
+/** Same maths as the customer invoice: estimatedPrice already includes 7.5% VAT on freight. */
+function invoiceTotals(estimatedPrice: number, extras: InvoiceExtra[]) {
+  const freight = estimatedPrice / (1 + VAT_RATE);
+  const packaging = extras.includes("packaging") ? PACKAGING_FEE : 0;
+  const insurance = extras.includes("insurance") ? freight * 0.02 : 0;
+  const vat = (freight + packaging + insurance) * VAT_RATE;
+  const total = Math.round((freight + packaging + insurance + vat) * 100) / 100;
+  return { freight, packaging, insurance, vat, total };
+}
+
+const sanitizeExtras = (v: unknown): InvoiceExtra[] =>
+  Array.isArray(v) ? (["packaging", "insurance"] as InvoiceExtra[]).filter((x) => v.includes(x)) : [];
+
+const paymentKey = (ref: string) => `payment:${ref}`;
+const PAYSTACK = "https://api.paystack.co";
+
+async function paystack(path: string, init: RequestInit = {}) {
+  const key = Deno.env.get("PAYSTACK_SECRET_KEY");
+  if (!key) throw new Error("PAYSTACK_SECRET_KEY not set");
+  const res = await fetch(`${PAYSTACK}${path}`, {
+    ...init,
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", ...(init.headers as object) },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || body?.status === false) {
+    console.log("Paystack error", res.status, JSON.stringify(body).slice(0, 300));
+    throw new Error(body?.message || `Paystack returned ${res.status}`);
+  }
+  return body;
+}
+
+/** Asks Paystack for the true status of a payment and, if it's a full successful payment, marks the shipment paid. Safe to call repeatedly. */
+async function finalizePayment(reference: string): Promise<PaymentRecord | null> {
+  const record: PaymentRecord | undefined = await kv.get(paymentKey(reference));
+  if (!record) return null;
+  if (record.status === "paid") return record;
+
+  const { data } = await paystack(`/transaction/verify/${encodeURIComponent(reference)}`);
+  if (data?.status === "success") {
+    if (data.amount !== record.amountKobo || data.currency !== "NGN") {
+      record.status = "amount_mismatch";
+      console.log("Payment amount mismatch", reference, data.amount, record.amountKobo, data.currency);
+    } else {
+      record.status = "paid";
+      record.paidAt = data.paid_at || new Date().toISOString();
+      record.channel = data.channel;
+      const key = shipmentKey(record.shipmentRef);
+      const s: Shipment | undefined = await kv.get(key);
+      if (s) {
+        s.payment = {
+          status: "paid", method: "paystack", amount: record.amount, extras: record.extras,
+          reference, paidAt: record.paidAt!, channel: record.channel,
+        };
+        await kv.set(key, s);
+      }
+    }
+  } else if (data?.status === "failed" || data?.status === "abandoned") {
+    record.status = data.status;
+  }
+  await kv.set(paymentKey(reference), record);
+  return record;
+}
+
+// Start a payment: returns the Paystack checkout link. The amount is always computed here, never taken from the browser.
+app.post(`${P}/payments/initialize`, async (c) => {
+  if (!Deno.env.get("PAYSTACK_SECRET_KEY")) {
+    return c.json({ error: "Online payment isn't available right now. Please contact our office to pay." }, 503);
+  }
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    const ref = str(b.ref, 40);
+    const email = str(b.email, 200).toLowerCase();
+    const s: Shipment | undefined = ref ? await kv.get(shipmentKey(ref)) : undefined;
+    if (!s || !email || !s.clientEmail || s.clientEmail.trim().toLowerCase() !== email) {
+      return c.json({ error: "We couldn't find a shipment with that reference and email." }, 404);
+    }
+    if (s.payment?.status === "paid") return c.json({ error: "This shipment has already been paid. Thank you!" }, 409);
+    if (!(s.estimatedPrice > 0)) {
+      return c.json({ error: "This shipment doesn't have a price yet. Please contact our office for your invoice." }, 400);
+    }
+
+    let returnUrl: URL;
+    try {
+      returnUrl = new URL(str(b.returnUrl, 500));
+      if (!/^https?:$/.test(returnUrl.protocol)) throw new Error();
+      returnUrl.search = "";
+      returnUrl.hash = "";
+    } catch {
+      return c.json({ error: "Invalid return address." }, 400);
+    }
+
+    const extras = sanitizeExtras(b.extras);
+    const { total } = invoiceTotals(s.estimatedPrice, extras);
+    const reference = `HGGPAY-${Date.now().toString(36).toUpperCase()}-${b64url(crypto.getRandomValues(new Uint8Array(4))).replace(/[-_]/g, "X").toUpperCase()}`;
+    const record: PaymentRecord = {
+      reference, shipmentRef: s.ref, email, amount: total, amountKobo: Math.round(total * 100),
+      extras, status: "pending", createdAt: new Date().toISOString(),
+    };
+    await kv.set(paymentKey(reference), record);
+
+    const init = await paystack("/transaction/initialize", {
+      method: "POST",
+      body: JSON.stringify({
+        email: s.clientEmail.trim(),
+        amount: record.amountKobo,
+        currency: "NGN",
+        reference,
+        callback_url: returnUrl.toString(),
+        metadata: {
+          // If the customer presses Cancel on Paystack's page, send them back to our site.
+          cancel_action: `${returnUrl.toString()}?reference=${encodeURIComponent(reference)}&cancelled=1`,
+          shipment_ref: s.ref,
+          extras,
+          custom_fields: [{ display_name: "Shipment", variable_name: "shipment_ref", value: s.ref }],
+        },
+      }),
+    });
+    return c.json({ authorizationUrl: init.data.authorization_url, accessCode: init.data.access_code, reference });
+  } catch (e) {
+    console.log("POST /payments/initialize failed:", e);
+    return c.json({ error: "We couldn't start the payment. Please try again shortly." }, 502);
+  }
+});
+
+// Called by the website when the customer returns from Paystack (?reference=…).
+app.post(`${P}/payments/verify`, async (c) => {
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    const record = await finalizePayment(str(b.reference, 80));
+    if (!record) return c.json({ error: "Payment not found." }, 404);
+    return c.json({
+      status: record.status, amount: record.amount, shipmentRef: record.shipmentRef,
+      paidAt: record.paidAt, channel: record.channel, reference: record.reference,
+    });
+  } catch (e) {
+    console.log("POST /payments/verify failed:", e);
+    return c.json({ error: "We couldn't confirm the payment yet. If you were charged, it will update shortly — or contact us." }, 502);
+  }
+});
+
+// Paystack webhook (optional but recommended): Dashboard → Settings → API Keys & Webhooks → Webhook URL.
+app.post(`${P}/payments/webhook`, async (c) => {
+  const secret = Deno.env.get("PAYSTACK_SECRET_KEY");
+  const raw = await c.req.text();
+  if (!secret) return c.json({ ok: false }, 503);
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-512" }, false, ["sign"]);
+  const sig = Array.from(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(raw))))
+    .map((x) => x.toString(16).padStart(2, "0")).join("");
+  if (!safeEqual(sig, c.req.header("x-paystack-signature") || "")) return c.json({ ok: false }, 401);
+  try {
+    const event = JSON.parse(raw);
+    if (event?.event === "charge.success" && event?.data?.reference) await finalizePayment(String(event.data.reference));
+  } catch (e) {
+    console.log("Paystack webhook handling failed:", e);
+  }
+  return c.json({ ok: true });
+});
+
 // ─── Website chat assistant (Claude) ──────────────────────────────────────────
 
 const CHAT_URL = "https://api.anthropic.com/v1/messages";
@@ -497,7 +715,8 @@ How to help:
 - For price questions, collect destination country, air or sea, and weight (and dimensions if known), then call estimate_price. Always say the result is an estimate and the confirmed quote comes from our team.
 - If a route has no listed rate, or the customer is ready to ship, suggest they click "Make an Enquiry" (button at the top of this chat) so our team can send a confirmed quote.
 - For restricted or dangerous goods (batteries, liquids, chemicals, perfumes, medicines, food items, cash, weapons, etc.), give general guidance only and tell them to confirm with our team before shipping — do not promise anything will be accepted.
-- You cannot book shipments, take payments, change shipments or see staff/internal information. Don't ask for card details or passwords.
+- Customers can pay their shipment invoice online (card, bank transfer or USSD via Paystack) from "Make Payment" on the Contact page, using their tracking reference and the email they booked with.
+- You cannot book shipments, take payments yourself, change shipments or see staff/internal information. Never ask for card details or passwords.
 - Keep replies short (2–5 sentences), warm and clear. Use ₦ for naira. Reply in the customer's language if they write in Pidgin, Yoruba, Igbo, Hausa or French.
 - Only discuss Hamsy-G's services and shipping topics; politely steer other topics back.`;
 
@@ -561,7 +780,25 @@ function findRate(rates: ShippingRate[], country: string): ShippingRate | undefi
   });
 }
 
-async function runChatTool(name: string, input: any): Promise<unknown> {
+const MY_SHIPMENTS_TOOL = {
+  name: "list_my_shipments",
+  description: "List the signed-in customer's own shipments (status, route, location, ETA, payment status, packages). Only available when the customer is signed in to the client portal.",
+  input_schema: { type: "object", properties: {} },
+};
+
+async function runChatTool(name: string, input: any, clientEmail?: string | null): Promise<unknown> {
+  if (name === "list_my_shipments") {
+    if (!clientEmail) return { error: "Customer is not signed in." };
+    const list = await clientShipments(clientEmail);
+    return {
+      shipments: list.slice(0, 20).map((s) => ({
+        ...publicView(s),
+        packages: s.packages ?? null,
+        payment: s.payment ? { status: "paid", amount: s.payment.amount, paidAt: s.payment.paidAt } : { status: s.estimatedPrice > 0 ? "unpaid" : "not priced yet" },
+        invoice_total_ngn: s.estimatedPrice || null,
+      })),
+    };
+  }
   if (name === "get_shipping_rates") {
     return { currency: "NGN per kg", rates: (await getRates()).map((r) => ({ route: r.route, air: r.air, sea: r.sea, minKg: r.minKg })) };
   }
@@ -624,6 +861,14 @@ app.post(`${P}/chat`, async (c) => {
     if (!history.length || history[history.length - 1].role !== "user") return c.json({ error: "Please type a message." }, 400);
 
     const messages: any[] = [...history];
+    // Signed-in portal customers get a tool to look at their own shipments.
+    const clientEmail = await verifyClientToken(c.req.header("X-Client-Token"));
+    const tools = clientEmail ? [...CHAT_TOOLS, MY_SHIPMENTS_TOOL] : CHAT_TOOLS;
+    const system = clientEmail
+      ? CHAT_SYSTEM + `
+
+The customer is signed in to the client portal (${clientEmail}). Use list_my_shipments when they ask about "my shipments", payments or deliveries.`
+      : CHAT_SYSTEM;
     for (let turn = 0; turn < 5; turn++) {
       const res = await fetch(CHAT_URL, {
         method: "POST",
@@ -631,8 +876,8 @@ app.post(`${P}/chat`, async (c) => {
         body: JSON.stringify({
           model: Deno.env.get("CHAT_MODEL") || DEFAULT_CHAT_MODEL,
           max_tokens: 700,
-          system: CHAT_SYSTEM,
-          tools: CHAT_TOOLS,
+          system,
+          tools,
           messages,
         }),
       });
@@ -648,7 +893,7 @@ app.post(`${P}/chat`, async (c) => {
         for (const block of content) {
           if (block.type !== "tool_use") continue;
           let out: unknown;
-          try { out = await runChatTool(block.name, block.input); } catch (e) { console.log("chat tool failed", e); out = { error: "Lookup failed" }; }
+          try { out = await runChatTool(block.name, block.input, clientEmail); } catch (e) { console.log("chat tool failed", e); out = { error: "Lookup failed" }; }
           results.push({ type: "tool_result", tool_use_id: block.id, content: JSON.stringify(out) });
         }
         messages.push({ role: "user", content: results });
@@ -661,6 +906,213 @@ app.post(`${P}/chat`, async (c) => {
   } catch (e) {
     console.log("POST /chat failed:", e);
     return c.json({ error: "Sorry, the assistant is having trouble right now. Please try again shortly." }, 500);
+  }
+});
+
+// ─── Client portal: email one-time-code sign-in ───────────────────────────────
+//
+// Clients sign in with the email used on their shipments/enquiries. We email a 6-digit code
+// (via Resend — needs a verified domain + MAIL_FROM to reach clients), then issue a 7-day client token.
+// Client tokens are signed with the same secret as staff tokens but carry a different claim ("c"),
+// so they can never be used on /admin routes.
+
+const CLIENT_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const OTP_TTL_MS = 10 * 60 * 1000;
+const otpKey = (email: string) => `clientotp:${email}`;
+const profileKey = (email: string) => `clientprofile:${email}`;
+const normEmail = (v: unknown) => str(v, 200).toLowerCase();
+
+type ClientOtp = { hash: string; expiresAt: number; attempts: number; sends: number[] };
+type ClientProfile = { name: string; phone: string; address: string; city: string; country: string; updatedAt?: string };
+
+async function issueClientToken(email: string) {
+  const expiresAt = Date.now() + CLIENT_TOKEN_TTL_MS;
+  const payload = b64url(enc.encode(JSON.stringify({ c: email, exp: expiresAt })));
+  return { token: `${payload}.${await hmac(payload)}`, expiresAt, email };
+}
+
+async function verifyClientToken(token: string | undefined): Promise<string | null> {
+  if (!token) return null;
+  const [payload, sig] = token.split(".");
+  if (!payload || !sig || !safeEqual(sig, await hmac(payload))) return null;
+  try {
+    const claims = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
+    if (typeof claims.c !== "string" || typeof claims.exp !== "number" || claims.exp <= Date.now()) return null;
+    return claims.c;
+  } catch {
+    return null;
+  }
+}
+
+async function clientShipments(email: string): Promise<Shipment[]> {
+  const all: Shipment[] = await kv.getByPrefix("shipment:");
+  return all
+    .filter((s) => (s.clientEmail || "").trim().toLowerCase() === email)
+    .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+}
+
+async function clientEnquiries(email: string): Promise<Enquiry[]> {
+  const all: Enquiry[] = await kv.getByPrefix("enquiry:");
+  return all.filter((e) => (e.email || "").trim().toLowerCase() === email).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/** What a client may see about their own shipment (no staff names or internal fields). */
+function clientShipmentView(s: Shipment) {
+  const { createdBy: _c, updatedBy: _u, updatedAt: _ua, ...rest } = s;
+  if (rest.payment) {
+    const { recordedBy: _r, ...pay } = rest.payment;
+    return { ...rest, payment: pay };
+  }
+  return rest;
+}
+
+function clientEnquiryView(e: Enquiry) {
+  return {
+    id: e.id, type: e.type, name: e.name, email: e.email, phone: e.phone, details: e.details,
+    packageList: e.packageList, createdAt: e.createdAt,
+    status: e.status === "handled" ? "handled" : "new",
+  };
+}
+
+async function sendLoginCodeEmail(email: string, code: string): Promise<{ ok: boolean; error?: string }> {
+  const apiKey = Deno.env.get("RESEND_API_KEY");
+  if (!apiKey) return { ok: false, error: "RESEND_API_KEY not set" };
+  const from = Deno.env.get("MAIL_FROM") || "Hamsy-G Website <onboarding@resend.dev>";
+  const html = `<div style="font-family:Arial,sans-serif;max-width:480px">
+<div style="background:#0B1929;color:#C9A84C;padding:16px 20px;font-size:13px;letter-spacing:2px;text-transform:uppercase">Hamsy-G Global Logistics · Client Portal</div>
+<div style="padding:24px 20px;color:#0B1929;font-size:15px">
+<p>Your sign-in code is:</p>
+<p style="font-size:32px;letter-spacing:8px;font-weight:bold;margin:16px 0">${code}</p>
+<p style="color:#4a5568;font-size:13px">It expires in 10 minutes. If you didn't request it, you can ignore this email — nobody can sign in without the code.</p>
+</div></div>`;
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from, to: [email], subject: `${code} is your Hamsy-G sign-in code`, html, text: `Your Hamsy-G sign-in code is ${code}. It expires in 10 minutes.` }),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      console.log("Resend error (login code)", res.status, detail);
+      return { ok: false, error: `Email service returned ${res.status}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    console.log("Resend request failed (login code):", err);
+    return { ok: false, error: String(err).slice(0, 200) };
+  }
+}
+
+const otpIpHits = new Map<string, number[]>();
+
+app.post(`${P}/client/request-code`, async (c) => {
+  const generic = { ok: true, message: "If this email is linked to a shipment or enquiry with us, a 6-digit code is on its way. It can take a minute — check your spam folder too." };
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    const email = normEmail(b.email);
+    if (!EMAIL_RE.test(email)) return c.json({ error: "Please enter a valid email address." }, 400);
+
+    const ip = (c.req.header("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
+    const now = Date.now();
+    const ipHits = (otpIpHits.get(ip) ?? []).filter((t) => now - t < 10 * 60 * 1000);
+    ipHits.push(now);
+    otpIpHits.set(ip, ipHits);
+    if (ipHits.length > 10) return c.json({ error: "Too many attempts. Please wait a few minutes and try again." }, 429);
+
+    // Only real clients get a code (but we answer the same either way, so emails can't be probed).
+    const known = (await clientShipments(email)).length > 0 || (await clientEnquiries(email)).length > 0;
+    if (!known) return c.json(generic);
+
+    const existing: ClientOtp | undefined = await kv.get(otpKey(email));
+    const sends = (existing?.sends ?? []).filter((t) => now - t < 60 * 60 * 1000);
+    if (sends.length && now - sends[sends.length - 1] < 60 * 1000) {
+      return c.json({ error: "A code was just sent. Please wait a minute before asking for another." }, 429);
+    }
+    if (sends.length >= 5) return c.json({ error: "Too many codes requested. Please try again in an hour." }, 429);
+
+    const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, "0");
+    const record: ClientOtp = { hash: await hmac(`otp:${email}:${code}`), expiresAt: now + OTP_TTL_MS, attempts: 0, sends: [...sends, now] };
+    await kv.set(otpKey(email), record);
+    const mail = await sendLoginCodeEmail(email, code);
+    if (!mail.ok) {
+      return c.json({ error: "We couldn't send the sign-in email right now. Please try again shortly or contact our office." }, 502);
+    }
+    return c.json(generic);
+  } catch (e) {
+    console.log("POST /client/request-code failed:", e);
+    return c.json({ error: "Something went wrong. Please try again." }, 500);
+  }
+});
+
+app.post(`${P}/client/verify-code`, async (c) => {
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    const email = normEmail(b.email);
+    const code = str(b.code, 12).replace(/\s/g, "");
+    const rec: ClientOtp | undefined = email ? await kv.get(otpKey(email)) : undefined;
+    const invalid = () => c.json({ error: "That code is incorrect or has expired. Please check it or request a new one." }, 401);
+    if (!rec || !/^\d{6}$/.test(code) || rec.expiresAt <= Date.now() || !rec.hash) return invalid();
+    if (rec.attempts >= 5) return c.json({ error: "Too many wrong attempts. Please request a new code." }, 429);
+    if (!safeEqual(await hmac(`otp:${email}:${code}`), rec.hash)) {
+      await kv.set(otpKey(email), { ...rec, attempts: rec.attempts + 1 });
+      return invalid();
+    }
+    await kv.set(otpKey(email), { ...rec, hash: "", expiresAt: 0 }); // one use only
+    return c.json(await issueClientToken(email));
+  } catch (e) {
+    console.log("POST /client/verify-code failed:", e);
+    return c.json({ error: "Something went wrong. Please try again." }, 500);
+  }
+});
+
+// Every /client/* route except the two sign-in routes needs a valid client token.
+app.use(`${P}/client/*`, async (c, next) => {
+  if (c.req.path === `${P}/client/request-code` || c.req.path === `${P}/client/verify-code`) return next();
+  const email = await verifyClientToken(c.req.header("X-Client-Token"));
+  if (!email) return c.json({ error: "Your session has expired. Please sign in again." }, 401);
+  c.set("clientEmail", email);
+  return next();
+});
+
+app.get(`${P}/client/overview`, async (c) => {
+  try {
+    const email = c.get("clientEmail") as string;
+    const [shipments, enquiries, profile] = await Promise.all([
+      clientShipments(email), clientEnquiries(email), kv.get(profileKey(email)) as Promise<ClientProfile | undefined>,
+    ]);
+    // Fall back to the name/phone on their latest shipment or enquiry
+    const latest = shipments[0];
+    const latestEnq = enquiries[0];
+    const fallback: ClientProfile = {
+      name: latest?.clientName || latestEnq?.name || "",
+      phone: latest?.clientPhone || latestEnq?.phone || "",
+      address: "", city: "", country: "",
+    };
+    return c.json({
+      email,
+      profile: { ...fallback, ...(profile ?? {}) },
+      shipments: shipments.map(clientShipmentView),
+      enquiries: enquiries.map(clientEnquiryView),
+    });
+  } catch (e) {
+    console.log("GET /client/overview failed:", e);
+    return c.json({ error: "Could not load your account." }, 500);
+  }
+});
+
+app.put(`${P}/client/profile`, async (c) => {
+  try {
+    const email = c.get("clientEmail") as string;
+    const b = await c.req.json().catch(() => ({}));
+    const profile: ClientProfile = {
+      name: str(b.name, 120), phone: str(b.phone, 50), address: str(b.address, 300),
+      city: str(b.city, 100), country: str(b.country, 100), updatedAt: new Date().toISOString(),
+    };
+    await kv.set(profileKey(email), profile);
+    return c.json({ profile });
+  } catch (e) {
+    console.log("PUT /client/profile failed:", e);
+    return c.json({ error: "Could not save your profile." }, 500);
   }
 });
 
@@ -943,6 +1395,16 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
       updatedBy: who(c),
       updatedAt: new Date().toISOString(),
     };
+    if (b.markPaidOffline) {
+      const extras = sanitizeExtras(b.markPaidOffline.extras);
+      const amount = num(b.markPaidOffline.amount) || invoiceTotals(existing.estimatedPrice || 0, extras).total;
+      updated.payment = {
+        status: "paid", method: "offline", amount, extras,
+        reference: str(b.markPaidOffline.reference, 80) || "OFFLINE",
+        paidAt: new Date().toISOString(), recordedBy: who(c),
+      };
+    }
+    if (b.clearPayment === true) delete updated.payment;
     await kv.set(key, updated);
     return c.json({ shipment: updated });
   } catch (e) {
