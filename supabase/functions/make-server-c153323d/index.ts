@@ -22,12 +22,58 @@ const kv = {
     const { error } = await db().from(TABLE).delete().eq("key", key);
     if (error) throw new Error(error.message);
   },
+  /** Every value whose key starts with prefix. Reads in pages, because Supabase returns at most 1,000 rows per request. */
   async getByPrefix(prefix: string): Promise<any[]> {
-    const { data, error } = await db().from(TABLE).select("key, value").like("key", prefix + "%");
-    if (error) throw new Error(error.message);
-    return data?.map((d) => d.value) ?? [];
+    return (await kv.pages(prefix, "value")).map((d) => d.value);
+  },
+  /**
+   * All rows under a prefix, page by page, selecting only `columns`
+   * (e.g. "key, phone:value->>clientPhone" to read one field instead of the whole record).
+   * `filter` can narrow the rows in the database before they are sent.
+   */
+  async pages(prefix: string, columns: string, filter?: (q: any) => any): Promise<any[]> {
+    const out: any[] = [];
+    for (let from = 0; ; from += PAGE) {
+      let q = db().from(TABLE).select(columns === "value" ? "key, value" : columns).like("key", prefix + "%");
+      if (filter) q = filter(q);
+      const { data, error } = await q.order("key").range(from, from + PAGE - 1);
+      if (error) throw new Error(error.message);
+      out.push(...(data ?? []));
+      if (!data || data.length < PAGE) return out;
+    }
+  },
+  /** Several records by key (missing ones are skipped). */
+  async getMany(keys: string[]): Promise<any[]> {
+    const out: any[] = [];
+    for (let i = 0; i < keys.length; i += 200) {
+      const { data, error } = await db().from(TABLE).select("value").in("key", keys.slice(i, i + 200));
+      if (error) throw new Error(error.message);
+      out.push(...(data ?? []).map((d) => d.value));
+    }
+    return out;
   },
 };
+const PAGE = 1000;
+
+/**
+ * Counts attempts in the database, so limits hold even when Supabase restarts the function
+ * (memory-only counters reset on every restart). Returns how many attempts are in the window,
+ * including this one when `record` is true.
+ */
+async function attempts(bucket: string, id: string, windowMs: number, record = true): Promise<number> {
+  const key = `ratelimit:${bucket}:${id.slice(0, 120)}`;
+  const now = Date.now();
+  let hits: number[] = [];
+  try { hits = ((await kv.get(key)) ?? []).filter((t: number) => now - t < windowMs); } catch { /* count from zero */ }
+  if (record) {
+    hits.push(now);
+    try { await kv.set(key, hits.slice(-200)); } catch (e) { console.log("rate limit save failed", e); }
+  }
+  return hits.length;
+}
+async function clearAttempts(bucket: string, id: string) {
+  try { await kv.del(`ratelimit:${bucket}:${id.slice(0, 120)}`); } catch { /* ignore */ }
+}
 
 // ─── Setup ────────────────────────────────────────────────────────────────────
 //
@@ -512,15 +558,8 @@ const escapeHtml = (v: string) =>
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-// Light per-IP rate limit (best effort — resets when the function instance restarts).
-const recentByIp = new Map<string, number[]>();
-function rateLimited(ip: string): boolean {
-  const now = Date.now();
-  const hits = (recentByIp.get(ip) ?? []).filter((t) => now - t < 10 * 60 * 1000);
-  hits.push(now);
-  recentByIp.set(ip, hits);
-  return hits.length > 10;
-}
+// Per-IP limit on website forms: 10 per 10 minutes.
+const rateLimited = async (ip: string) => (await attempts("form", ip, 10 * 60 * 1000)) > 10;
 
 async function sendEnquiryEmail(e: Enquiry): Promise<{ ok: boolean; error?: string }> {
   const apiKey = Deno.env.get("RESEND_API_KEY");
@@ -594,7 +633,7 @@ app.post(`${P}/enquiries`, async (c) => {
     if (type === "contact" && !details.message) return c.json({ error: "Please enter a message." }, 400);
 
     const ip = (c.req.header("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
-    if (rateLimited(ip)) {
+    if (await rateLimited(ip)) {
       return c.json({ error: "Too many messages sent. Please wait a few minutes, or call/email us directly." }, 429);
     }
 
@@ -931,21 +970,14 @@ async function runChatTool(name: string, input: any, clientEmail?: string | null
   return { error: "Unknown tool" };
 }
 
-// Per-IP chat limit (best effort, in-memory): 30 messages per 10 minutes.
-const chatHits = new Map<string, number[]>();
-function chatLimited(ip: string): boolean {
-  const now = Date.now();
-  const hits = (chatHits.get(ip) ?? []).filter((t) => now - t < 10 * 60 * 1000);
-  hits.push(now);
-  chatHits.set(ip, hits);
-  return hits.length > 30;
-}
+// Per-IP chat limit: 30 messages per 10 minutes.
+const chatLimited = async (ip: string) => (await attempts("chat", ip, 10 * 60 * 1000)) > 30;
 
 app.post(`${P}/chat`, async (c) => {
   const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
   if (!apiKey) return c.json({ error: "Our assistant is offline right now. Please use Make an Enquiry or email info@hamsygglobal.com." }, 503);
   const ip = (c.req.header("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
-  if (chatLimited(ip)) return c.json({ error: "You've sent a lot of messages — please wait a few minutes, or use Make an Enquiry." }, 429);
+  if (await chatLimited(ip)) return c.json({ error: "You've sent a lot of messages — please wait a few minutes, or use Make an Enquiry." }, 429);
 
   try {
     const b = await c.req.json().catch(() => ({}));
@@ -1065,16 +1097,28 @@ function matchesClient(id: string, email: string | undefined, phone: string | un
   return !!email && email.trim().toLowerCase() === id;
 }
 
+/**
+ * Finds a client's records by reading just the email and phone of each one (a few bytes a row),
+ * then loading only the matching records in full.
+ */
+async function clientRecords(prefix: string, id: string, emailField: string, phoneField: string): Promise<any[]> {
+  const rows = isPhoneId(id)
+    ? await kv.pages(prefix, `key, ph:value->>${phoneField}`)
+    : await kv.pages(prefix, `key, em:value->>${emailField}`, (q) => q.ilike(`value->>${emailField}`, `%${id.replace(/[%_\\]/g, (m) => "\\" + m)}%`));
+  const keys = rows.filter((r) => matchesClient(id, r.em, r.ph)).map((r) => r.key);
+  return keys.length ? kv.getMany(keys) : [];
+}
+
 async function clientShipments(id: string): Promise<Shipment[]> {
-  const all: Shipment[] = await kv.getByPrefix("shipment:");
-  return all
+  const list: Shipment[] = await clientRecords("shipment:", id, "clientEmail", "clientPhone");
+  return list
     .filter((s) => matchesClient(id, s.clientEmail, s.clientPhone))
     .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
 }
 
 async function clientEnquiries(id: string): Promise<Enquiry[]> {
-  const all: Enquiry[] = await kv.getByPrefix("enquiry:");
-  return all.filter((e) => matchesClient(id, e.email, e.phone)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const list: Enquiry[] = await clientRecords("enquiry:", id, "email", "phone");
+  return list.filter((e) => matchesClient(id, e.email, e.phone)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 /** What a client may see about their own shipment (no staff names or internal fields). */
@@ -1124,7 +1168,6 @@ async function sendLoginCodeEmail(email: string, code: string): Promise<{ ok: bo
   }
 }
 
-const otpIpHits = new Map<string, number[]>();
 
 app.post(`${P}/client/request-code`, async (c) => {
   const generic = { ok: true, message: "If this email is linked to a shipment or enquiry with us, a 6-digit code is on its way. It can take a minute — check your spam folder too." };
@@ -1135,10 +1178,7 @@ app.post(`${P}/client/request-code`, async (c) => {
 
     const ip = (c.req.header("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
     const now = Date.now();
-    const ipHits = (otpIpHits.get(ip) ?? []).filter((t) => now - t < 10 * 60 * 1000);
-    ipHits.push(now);
-    otpIpHits.set(ip, ipHits);
-    if (ipHits.length > 10) return c.json({ error: "Too many attempts. Please wait a few minutes and try again." }, 429);
+    if ((await attempts("otp-ip", ip, 10 * 60 * 1000)) > 10) return c.json({ error: "Too many attempts. Please wait a few minutes and try again." }, 429);
 
     // Only real clients get a code (but we answer the same either way, so emails can't be probed).
     const known = (await clientShipments(email)).length > 0 || (await clientEnquiries(email)).length > 0;
@@ -1189,8 +1229,6 @@ app.post(`${P}/client/verify-code`, async (c) => {
 // Sign in with a tracking number and the phone number saved on that shipment (no email needed).
 // Answers the same for a wrong reference or a wrong phone, and is rate limited per device and per
 // tracking number so numbers can't be guessed.
-const refLoginIpHits = new Map<string, number[]>();
-const refLoginFails = new Map<string, number[]>();
 
 app.post(`${P}/client/login-ref`, async (c) => {
   const invalid = () => c.json({ error: "We couldn't match that tracking number and phone number. Please check both, or contact our office." }, 401);
@@ -1202,22 +1240,19 @@ app.post(`${P}/client/login-ref`, async (c) => {
     if (!phone) return c.json({ error: "Please enter the phone number you gave us when booking." }, 400);
 
     const ip = (c.req.header("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
-    const now = Date.now();
     const span = 15 * 60 * 1000;
-    const ipHits = (refLoginIpHits.get(ip) ?? []).filter((t) => now - t < span);
-    ipHits.push(now);
-    refLoginIpHits.set(ip, ipHits);
-    const fails = (refLoginFails.get(ref) ?? []).filter((t) => now - t < span);
-    if (ipHits.length > 15 || fails.length >= 5) {
+    const ipCount = await attempts("ref-ip", ip, span);
+    const fails = await attempts("ref-fail", ref, span, false);
+    if (ipCount > 15 || fails >= 5) {
       return c.json({ error: "Too many attempts. Please wait 15 minutes and try again." }, 429);
     }
 
     const s: Shipment | undefined = await kv.get(shipmentKey(ref));
     if (!s || waNumber(s.clientPhone) !== phone) {
-      refLoginFails.set(ref, [...fails, now]);
+      await attempts("ref-fail", ref, span);
       return invalid();
     }
-    refLoginFails.delete(ref);
+    await clearAttempts("ref-fail", ref);
     return c.json(await issueClientToken(`tel:${phone}`));
   } catch (e) {
     console.log("POST /client/login-ref failed:", e);
@@ -1307,6 +1342,15 @@ app.post(`${P}/admin/login`, async (c) => {
     const username = str(body.username, 64).toLowerCase();
     const password = typeof body.password === "string" ? body.password : "";
     if (!username || !password) return badLogin(c);
+    const LOCK_MS = 15 * 60 * 1000;
+    if ((await attempts("staff-fail", username, LOCK_MS, false)) >= 8) {
+      return c.json({ error: "Too many wrong passwords for this account. Please wait 15 minutes and try again." }, 429);
+    }
+    const ip = (c.req.header("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
+    if ((await attempts("staff-ip", ip, LOCK_MS)) > 30) {
+      return c.json({ error: "Too many sign-in attempts. Please wait 15 minutes and try again." }, 429);
+    }
+    const fail = async () => { await attempts("staff-fail", username, LOCK_MS); return badLogin(c); };
 
     if (username === MASTER_USERNAME) {
       const master = Deno.env.get("ADMIN_PASSWORD");
@@ -1314,7 +1358,8 @@ app.post(`${P}/admin/login`, async (c) => {
         console.log("ADMIN_PASSWORD secret is not set");
         return c.json({ error: "Staff sign-in is temporarily unavailable. Please try again later." }, 500);
       }
-      if (!safeEqual(password, master)) return badLogin(c);
+      if (!safeEqual(password, master)) return fail();
+      await clearAttempts("staff-fail", username);
       await logEvent({ by: MASTER_USERNAME, byName: "Master Admin", area: "account", target: MASTER_USERNAME, action: "Signed in", details: [] });
       return c.json(await issueToken({ username: MASTER_USERNAME, name: "Master Admin", role: "owner" }, 0));
     }
@@ -1322,9 +1367,10 @@ app.post(`${P}/admin/login`, async (c) => {
     const acct: StaffAccount | undefined = await kv.get(staffKey(username));
     if (!acct) {
       await hashPassword(password, "timing-equaliser"); // same cost whether or not the user exists
-      return badLogin(c);
+      return fail();
     }
-    if (!safeEqual(await hashPassword(password, acct.salt), acct.passwordHash)) return badLogin(c);
+    if (!safeEqual(await hashPassword(password, acct.salt), acct.passwordHash)) return fail();
+    await clearAttempts("staff-fail", username);
     if (!acct.active) return c.json({ error: "This account has been deactivated. Contact your manager." }, 403);
 
     await kv.set(staffKey(username), { ...acct, lastLoginAt: new Date().toISOString() });
@@ -1693,6 +1739,14 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
     const existing: Shipment | undefined = await kv.get(key);
     if (!existing) return c.json({ error: "Shipment not found" }, 404);
     const b = await c.req.json().catch(() => ({}));
+    // Someone else saved this shipment after this person opened it: don't overwrite their change.
+    if (typeof b.expectedUpdatedAt === "string" && (existing.updatedAt || "") !== b.expectedUpdatedAt) {
+      const when = existing.updatedAt ? new Date(existing.updatedAt).toLocaleTimeString("en-GB", { timeZone: "Africa/Lagos", hour: "2-digit", minute: "2-digit" }) : "";
+      return c.json({
+        error: `${existing.updatedBy || "Someone"} updated this shipment${when ? ` at ${when}` : ""} while you had it open. Close it and open it again to see their changes, then redo yours.`,
+        conflict: true, shipment: staffView(c, existing),
+      }, 409);
+    }
     const updated: Shipment = {
       ...existing,
       ...(b.status !== undefined && { status: str(b.status, 100) }),
@@ -1817,7 +1871,7 @@ app.get(`${P}/admin/activity`, async (c) => {
   try {
     const days = Math.max(0, Math.round(num(c.req.query("days") ?? 30)));
     const since = days ? new Date(Date.now() - days * 86400000).toISOString() : "";
-    const list: ActivityEntry[] = await kv.getByPrefix("log:");
+    const list: ActivityEntry[] = (await kv.pages("log:", "value", (q) => (since ? q.gte("value->>at", since) : q))).map((r) => r.value);
     const entries = list.filter((e) => !since || e.at >= since).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 2000);
     return c.json({ entries });
   } catch (e) {

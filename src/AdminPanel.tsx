@@ -887,7 +887,7 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
         : showPod && podTouched ? { receivedBy, note: podNote, photo, signature } : undefined;
       const { notified: mail } = await updateShipment(
         shipment.ref,
-        { steps, status, location, eta, ...(batch.trim() !== (shipment.batch ?? "") && { batch: batch.trim() }), ...(svcChanged && { receiveBy: svc.receiveBy ?? null, addOns: svc.addOns }), ...(delivery !== undefined && { delivery }), ...(isOwner && costsChanged && { costs: cleanCosts(costRows) }) },
+        { expectedUpdatedAt: shipment.updatedAt ?? "", steps, status, location, eta, ...(batch.trim() !== (shipment.batch ?? "") && { batch: batch.trim() }), ...(svcChanged && { receiveBy: svc.receiveBy ?? null, addOns: svc.addOns }), ...(delivery !== undefined && { delivery }), ...(isOwner && costsChanged && { costs: cleanCosts(costRows) }) },
         notifyClient
       );
       setNotified(mail);
@@ -1319,6 +1319,7 @@ function BulkUpdateDialog({ shipments, onClose, onDone, onFinished }: {
             ...(eta.trim() && { eta: eta.trim() }),
             ...(batch.trim() && { batch: batch.trim() }),
             ...(steps && { steps }),
+            expectedUpdatedAt: s.updatedAt ?? "",
             bulk: true,
           }, notifyClient);
           ok++;

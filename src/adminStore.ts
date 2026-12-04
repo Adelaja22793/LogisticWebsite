@@ -323,6 +323,8 @@ export async function updateShipment(
   ref: string,
   updates: Partial<Pick<Shipment, "steps" | "status" | "location" | "eta" | "costs" | "batch" | "addOns">> & {
     delivery?: DeliveryInput | null; bulk?: boolean;
+    /** The shipment's updatedAt when the editor opened it. The server refuses the save if someone changed it since. */
+    expectedUpdatedAt?: string;
     /** null clears it. */
     receiveBy?: ReceiveBy | null;
   },
