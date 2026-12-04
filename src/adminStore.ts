@@ -262,23 +262,32 @@ export async function loadShipments(): Promise<Shipment[]> {
   return (await request<{ shipments: Shipment[] }>("/admin/shipments", {}, true)).shipments;
 }
 
-export async function createShipment(data: NewShipmentInput): Promise<Shipment> {
-  return (
-    await request<{ shipment: Shipment }>("/admin/shipments", { method: "POST", body: JSON.stringify(data) }, true)
-  ).shipment;
+/** Result of the automatic customer email: null when no email was attempted. */
+export type NotifyResult = { ok: boolean; error?: string } | null;
+
+export async function createShipment(
+  data: NewShipmentInput,
+  notifyClient = true
+): Promise<{ shipment: Shipment; notified: NotifyResult }> {
+  const r = await request<{ shipment: Shipment; notified?: NotifyResult }>(
+    "/admin/shipments",
+    { method: "POST", body: JSON.stringify({ ...data, notifyClient }) },
+    true
+  );
+  return { shipment: r.shipment, notified: r.notified ?? null };
 }
 
 export async function updateShipment(
   ref: string,
-  updates: Partial<Pick<Shipment, "steps" | "status" | "location" | "eta">>
-): Promise<Shipment> {
-  return (
-    await request<{ shipment: Shipment }>(
-      `/admin/shipments/${encodeURIComponent(ref)}`,
-      { method: "PUT", body: JSON.stringify(updates) },
-      true
-    )
-  ).shipment;
+  updates: Partial<Pick<Shipment, "steps" | "status" | "location" | "eta">>,
+  notifyClient = true
+): Promise<{ shipment: Shipment; notified: NotifyResult }> {
+  const r = await request<{ shipment: Shipment; notified?: NotifyResult }>(
+    `/admin/shipments/${encodeURIComponent(ref)}`,
+    { method: "PUT", body: JSON.stringify({ ...updates, notifyClient }) },
+    true
+  );
+  return { shipment: r.shipment, notified: r.notified ?? null };
 }
 
 export async function deleteShipment(ref: string): Promise<void> {

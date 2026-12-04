@@ -278,19 +278,19 @@ function Hero({ onModal, onNav }: { onModal: (m: Modal) => void; onNav: (p: NavP
   );
 }
 
-function TrackingForm({ inline = false }: { inline?: boolean }) {
-  const [ref, setRef] = useState("");
+function TrackingForm({ inline = false, initialRef = "" }: { inline?: boolean; initialRef?: string }) {
+  const [ref, setRef] = useState(initialRef);
   const [result, setResult] = useState<TrackedShipment | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const handleTrack = async () => {
-    if (!ref.trim() || loading) return;
+  const handleTrack = async (value = ref) => {
+    if (!value.trim() || loading) return;
     setError("");
     setResult(null);
     setLoading(true);
     try {
-      const r = await trackShipment(ref);
+      const r = await trackShipment(value);
       if (r) setResult(r);
       else setError("No shipment found. Please check your reference number or contact our office.");
     } catch (e) {
@@ -299,6 +299,12 @@ function TrackingForm({ inline = false }: { inline?: boolean }) {
       setLoading(false);
     }
   };
+
+  // Opened from a "Track shipment" email link: look it up straight away.
+  useEffect(() => {
+    if (initialRef) handleTrack(initialRef);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div>
@@ -315,7 +321,7 @@ function TrackingForm({ inline = false }: { inline?: boolean }) {
           } rounded-sm`}
         />
         <button
-          onClick={handleTrack}
+          onClick={() => handleTrack()}
           disabled={loading || !ref}
           className="btn-gold px-5 py-3 text-sm rounded-sm whitespace-nowrap disabled:opacity-50"
         >
@@ -767,11 +773,11 @@ function ModalWrapper({ onClose, children, title, wide = false }: { onClose: () 
   );
 }
 
-function TrackModal({ onClose }: { onClose: () => void }) {
+function TrackModal({ onClose, initialRef }: { onClose: () => void; initialRef?: string }) {
   return (
     <ModalWrapper onClose={onClose} title="Track Your Shipment">
       <p className="text-[#4a5568] text-sm mb-6">Enter your shipment reference number to view real-time status.</p>
-      <TrackingForm />
+      <TrackingForm initialRef={initialRef} />
     </ModalWrapper>
   );
 }
@@ -1770,6 +1776,14 @@ function App() {
     if (payRef) window.history.replaceState(null, "", window.location.pathname); // tidy the address bar
   }, [payRef]);
 
+  // "Track shipment" links in customer emails open the tracker with ?track=REF
+  const [trackRef, setTrackRef] = useState(() => (new URLSearchParams(window.location.search).get("track") || "").trim().slice(0, 40));
+  useEffect(() => {
+    if (!trackRef) return;
+    setModalRaw("track");
+    window.history.replaceState(null, "", window.location.pathname); // tidy the address bar
+  }, [trackRef]);
+
   // Secret URL-style trigger: add ?admin to URL or click hidden footer link
   useEffect(() => {
     if (window.location.search.includes("admin")) setAdminMode(true);
@@ -1809,7 +1823,7 @@ function App() {
       {CHAT_ENABLED && <ChatWidget onEnquiry={() => setModal("enquiry")} />}
 
       {/* Modals */}
-      {modal === "track" && <TrackModal onClose={() => setModal(null)} />}
+      {modal === "track" && <TrackModal initialRef={trackRef} onClose={() => { setTrackRef(""); setModal(null); }} />}
       {modal === "enquiry" && <EnquiryModal prefill={enquiryPrefill} onClose={() => { setModal(null); setPortalKey((k) => k + 1); }} />}
       {modal === "invoice" && <InvoiceModal preset={invoicePreset} onClose={() => setModal(null)} onPaid={(r) => { setModal(null); setPayRef(r); }} />}
       {modal === "payment" && <PaymentModal preset={invoicePreset} onClose={() => setModal(null)} onPaid={(r) => { setModal(null); setPayRef(r); }} />}

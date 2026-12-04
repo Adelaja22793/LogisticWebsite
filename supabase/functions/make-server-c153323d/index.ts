@@ -1339,6 +1339,78 @@ app.get(`${P}/admin/shipments`, async (c) => {
   }
 });
 
+// ─── Customer shipment-update emails ─────────────────────────────────────────
+
+function trackLink(ref: string): string {
+  const base = (Deno.env.get("SITE_URL") || "https://adelaja22793.github.io/LogisticWebsite/").trim();
+  const sep = base.includes("?") ? "&" : "?";
+  return `${base}${sep}track=${encodeURIComponent(ref)}`;
+}
+
+async function sendShipmentUpdateEmail(
+  s: Shipment,
+  kind: "registered" | "update",
+): Promise<{ ok: boolean; error?: string }> {
+  const to = (s.clientEmail || "").trim().toLowerCase();
+  if (!EMAIL_RE.test(to)) return { ok: false, error: "No valid customer email on this shipment" };
+  const apiKey = Deno.env.get("RESEND_API_KEY");
+  if (!apiKey) return { ok: false, error: "RESEND_API_KEY not set" };
+  const from = Deno.env.get("MAIL_FROM") || "Hamsy-G Website <onboarding@resend.dev>";
+  const replyTo = (Deno.env.get("NOTIFY_EMAIL") || DEFAULT_NOTIFY_EMAIL).trim();
+  const link = trackLink(s.ref);
+  const firstName = (s.clientName || "").split(" ")[0] || "there";
+  const intro = kind === "registered"
+    ? "We have received your shipment and it is now in our system. You can follow its progress at any time with the link below."
+    : "There is an update on your shipment.";
+  const rows: [string, string][] = [
+    ["Tracking number", s.ref],
+    ["Status", s.status || "—"],
+    ["Current location", s.location || "—"],
+    ["Estimated arrival", s.eta || "—"],
+    ["Route", `${s.origin || "—"} → ${s.destination || "—"}`],
+    ["Service", s.service],
+  ];
+  const html = `<div style="font-family:Arial,sans-serif;max-width:600px">
+<div style="background:#0B1929;color:#C9A84C;padding:16px 20px;font-size:13px;letter-spacing:2px;text-transform:uppercase">Hamsy-G Global Logistics · Shipment ${kind === "registered" ? "Received" : "Update"}</div>
+<div style="padding:20px;color:#0B1929;font-size:15px">
+<p>Hello ${escapeHtml(firstName)},</p>
+<p>${escapeHtml(intro)}</p>
+<p style="font-size:20px;font-weight:bold;margin:18px 0">${escapeHtml(s.status || "")}</p>
+</div>
+<table style="width:100%;border-collapse:collapse;font-size:14px">
+${rows.map(([k, v]) => `<tr><td style="padding:10px 20px;border-bottom:1px solid #eee;color:#4a5568;width:170px">${escapeHtml(k)}</td><td style="padding:10px 12px;border-bottom:1px solid #eee;color:#0B1929">${escapeHtml(v)}</td></tr>`).join("\n")}
+</table>
+<div style="padding:24px 20px">
+<a href="${escapeHtml(link)}" style="display:inline-block;background:#C9A84C;color:#0B1929;text-decoration:none;font-weight:bold;padding:12px 22px;border-radius:4px">Track shipment</a>
+</div>
+<p style="font-size:12px;color:#888;padding:0 20px 16px">Questions? Simply reply to this email and our team will help.</p>
+</div>`;
+  const text = [
+    `Hello ${firstName},`, "", intro, "",
+    ...rows.map(([k, v]) => `${k}: ${v}`), "",
+    `Track your shipment: ${link}`,
+  ].join("\n");
+  const subject = kind === "registered"
+    ? `Shipment ${s.ref} received — Hamsy-G Global Logistics`
+    : `Shipment ${s.ref}: ${s.status}`;
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from, to: [to], reply_to: replyTo, subject, html, text }),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => "");
+      console.log("Resend error (shipment update)", res.status, detail);
+      return { ok: false, error: `Email service returned ${res.status}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    console.log("Resend request failed (shipment update):", err);
+    return { ok: false, error: String(err).slice(0, 200) };
+  }
+}
+
 app.post(`${P}/admin/shipments`, async (c) => {
   try {
     const b = await c.req.json().catch(() => ({}));
@@ -1373,7 +1445,9 @@ app.post(`${P}/admin/shipments`, async (c) => {
       createdBy: who(c),
     };
     await kv.set(shipmentKey(ref), shipment);
-    return c.json({ shipment }, 201);
+    // Email the customer unless staff ticked it off.
+    const notified = b.notifyClient === false ? null : await sendShipmentUpdateEmail(shipment, "registered");
+    return c.json({ shipment, notified }, 201);
   } catch (e) {
     console.log("POST /admin/shipments failed:", e);
     return c.json({ error: "Could not register shipment" }, 500);
@@ -1406,7 +1480,10 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
     }
     if (b.clearPayment === true) delete updated.payment;
     await kv.set(key, updated);
-    return c.json({ shipment: updated });
+    // Email the customer when the status, location or ETA changed, unless staff ticked it off.
+    const changed = updated.status !== existing.status || updated.location !== existing.location || updated.eta !== existing.eta;
+    const notified = changed && b.notifyClient !== false ? await sendShipmentUpdateEmail(updated, "update") : null;
+    return c.json({ shipment: updated, notified });
   } catch (e) {
     console.log("PUT /admin/shipments failed:", e);
     return c.json({ error: "Could not update shipment" }, 500);

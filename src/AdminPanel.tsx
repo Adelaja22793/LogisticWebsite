@@ -3,6 +3,7 @@ import {
   loadShipments,
   createShipment,
   updateShipment,
+  type NotifyResult,
   deleteShipment,
   Shipment,
   ShipmentStep,
@@ -197,6 +198,8 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
 
   const [form, setForm] = useState(blank);
   const [done, setDone] = useState<Shipment | null>(null);
+  const [notifyClient, setNotifyClient] = useState(true);
+  const [notified, setNotified] = useState<NotifyResult>(null);
   const [pkgs, setPkgs] = useState<PkgRow[]>([newPkgRow(1)]);
   const updatePkg = (id: number, patch: Partial<PkgRow>) => setPkgs((l) => l.map((p) => (p.id === id ? { ...p, ...patch } : p)));
   const addPkg = () => setPkgs((l) => (l.length >= 50 ? l : [...l, newPkgRow(Math.max(...l.map((p) => p.id)) + 1)]));
@@ -213,7 +216,7 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
     setSubmitting(true);
     setSubmitErr("");
     try {
-    const s = await createShipment({
+    const { shipment: s, notified: mail } = await createShipment({
       clientName: form.clientName,
       clientEmail: form.clientEmail,
       clientPhone: form.clientPhone,
@@ -228,7 +231,8 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
       eta: form.eta,
       location: form.location,
       estimatedPrice: pricing.total,
-    });
+    }, notifyClient);
+    setNotified(mail);
     setDone(s);
     onCreated(s);
     } catch (err) {
@@ -252,6 +256,7 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
         <div className="flex justify-between"><span className="text-[#4a5568]">Route</span><span className="text-[#0B1929]">{done.origin} → {done.destination}</span></div>
         <div className="flex justify-between"><span className="text-[#4a5568]">Total Est.</span><span className="text-[#C9A84C] font-bold">{fmt(done.estimatedPrice)}</span></div>
       </div>
+      <NotifyNote notified={notified} email={done.clientEmail} />
       <button onClick={() => { setDone(null); setForm({ ...blank, rateId: rates[0]?.id ?? "" }); setPkgs([newPkgRow(1)]); }} className="btn-gold px-6 py-2.5 text-sm rounded-sm">
         Register Another
       </button>
@@ -495,11 +500,49 @@ function NewShipmentForm({ onCreated }: { onCreated: (s: Shipment) => void }) {
         )}
       </div>
 
+      <NotifyCheckbox checked={notifyClient} onChange={setNotifyClient} email={form.clientEmail} label="Email the customer their tracking number" />
+
       {submitErr && <p className="text-red-500 text-sm">{submitErr}</p>}
       <button type="submit" disabled={submitting} className="btn-gold px-8 py-3 text-sm rounded-sm disabled:opacity-60">
         {submitting ? "Registering…" : "Register Shipment & Generate Reference"}
       </button>
     </form>
+  );
+}
+
+// ─── Customer email helpers ──────────────────────────────────────────────────
+
+const VALID_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function NotifyCheckbox({ checked, onChange, email, label, hint }: {
+  checked: boolean; onChange: (v: boolean) => void; email: string; label: string; hint?: string;
+}) {
+  const hasEmail = VALID_EMAIL.test((email || "").trim());
+  return (
+    <label className={`flex items-start gap-3 bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-3 text-sm ${hasEmail ? "cursor-pointer" : "opacity-60"}`}>
+      <input
+        type="checkbox"
+        className="mt-0.5 w-4 h-4 accent-[#C9A84C]"
+        checked={hasEmail && checked}
+        disabled={!hasEmail}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span>
+        <span className="text-[#0B1929] font-medium">{label}</span>
+        <span className="block text-xs text-[#4a5568] mt-0.5">
+          {hasEmail ? <>Sends to <span className="mono">{email.trim()}</span>{hint ? ` · ${hint}` : ""}</> : "No customer email on this shipment."}
+        </span>
+      </span>
+    </label>
+  );
+}
+
+function NotifyNote({ notified, email }: { notified: NotifyResult; email: string }) {
+  if (!notified) return null;
+  return notified.ok ? (
+    <p className="text-green-700 text-xs text-center mb-4">✉ Email sent to {email}</p>
+  ) : (
+    <p className="text-red-500 text-xs text-center mb-4">Saved, but the customer email was not sent: {notified.error || "unknown error"}</p>
   );
 }
 
@@ -513,6 +556,9 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState("");
+  const [notifyClient, setNotifyClient] = useState(true);
+  const [notified, setNotified] = useState<NotifyResult>(null);
+  const changed = status !== shipment.status || location !== shipment.location || eta !== shipment.eta;
 
   const today = new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 
@@ -530,9 +576,11 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
     setSaving(true);
     setSaveErr("");
     try {
-      await updateShipment(shipment.ref, { steps, status, location, eta });
+      const { notified: mail } = await updateShipment(shipment.ref, { steps, status, location, eta }, notifyClient);
+      setNotified(mail);
       setSaved(true);
-      setTimeout(() => { setSaved(false); onSaved(); onClose(); }, 900);
+      // Leave a little longer when there is an email result to read.
+      setTimeout(() => { setSaved(false); onSaved(); onClose(); }, mail ? 2500 : 900);
     } catch (e) {
       setSaveErr(e instanceof Error ? e.message : "Could not save changes.");
     } finally {
@@ -600,6 +648,15 @@ function StatusEditor({ shipment, onSaved, onClose }: { shipment: Shipment; onSa
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">ETA</label>
             <input value={eta} onChange={(e) => setEta(e.target.value)} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="e.g. 15 Sep 2026" />
           </div>
+
+          <NotifyCheckbox
+            checked={notifyClient}
+            onChange={setNotifyClient}
+            email={shipment.clientEmail}
+            label="Email the customer about this update"
+            hint={changed ? undefined : "Only sent when the status, location or ETA changes."}
+          />
+          {saved && <NotifyNote notified={notified} email={shipment.clientEmail} />}
 
           {saveErr && <p className="text-red-500 text-xs">{saveErr}</p>}
           <button onClick={handleSave} disabled={saving} className={`w-full py-3 text-sm rounded-sm font-semibold transition-colors disabled:opacity-60 ${saved ? "bg-green-500 text-white" : "btn-gold"}`}>
