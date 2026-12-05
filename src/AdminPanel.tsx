@@ -56,6 +56,8 @@ import {
 import DataTable, { type Column } from "./DataTable";
 import BackupPanel, { BackupReminder } from "./BackupPanel";
 import ExtrasManager from "./ExtrasManager";
+import RouteLabel from "./RouteLabel";
+import { standardRoute, DESTINATIONS } from "./routeFormat";
 import { useVatPercent, vatLabel } from "./invoiceExtras";
 import AdminShell, { type IconName, type ShellNavItem } from "./AdminShell";
 import { useSiteContact, setSiteContact, getSiteContact, type SiteContact } from "./siteContact";
@@ -525,7 +527,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
             <select value={form.rateId} onChange={(e) => setForm({ ...form, rateId: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white">
               {rates.map((r) => (
                 <option key={r.id} value={r.id}>
-                  {r.route} (₦{(form.service === "Air Freight" ? r.air : r.sea).toLocaleString()}/kg)
+                  {standardRoute(r.route)} (₦{(form.service === "Air Freight" ? r.air : r.sea).toLocaleString()}/kg)
                 </option>
               ))}
               <option value="">Custom / Not Listed</option>
@@ -1793,7 +1795,7 @@ function RatesManager() {
   const [editing, setEditing] = useState<string | null>(null);
   const [editVals, setEditVals] = useState<Partial<ShippingRate>>({});
   const [adding, setAdding] = useState(false);
-  const [newRow, setNewRow] = useState({ route: "", air: "", sea: "", minKg: "5", door: "" });
+  const [newRow, setNewRow] = useState({ dest: "", other: "", air: "", sea: "", minKg: "5", door: "" });
   const [saved, setSaved] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
@@ -1807,7 +1809,8 @@ function RatesManager() {
 
   const persist = async (list: ShippingRate[]) => {
     try {
-      setRates(await saveRates(list));
+      // Saved in one standard form, e.g. "Nigeria → UK" becomes "Nigeria → United Kingdom".
+      setRates(await saveRates(list.map((r) => ({ ...r, route: standardRoute(r.route) }))));
       setErr("");
       return true;
     } catch (e) {
@@ -1842,7 +1845,7 @@ function RatesManager() {
       ...rates,
       {
         id: Date.now().toString(),
-        route: newRow.route,
+        route: `Nigeria → ${newRow.dest === "other" ? newRow.other.trim() : DESTINATIONS.find((d) => d.code === newRow.dest)?.name ?? ""}`,
         air: parseFloat(newRow.air) || 0,
         sea: parseFloat(newRow.sea) || 0,
         minKg: parseFloat(newRow.minKg) || 5,
@@ -1850,7 +1853,7 @@ function RatesManager() {
       },
     ]);
     if (!ok) return;
-    setNewRow({ route: "", air: "", sea: "", minKg: "5", door: "" });
+    setNewRow({ dest: "", other: "", air: "", sea: "", minKg: "5", door: "" });
     setAdding(false);
   };
 
@@ -1872,8 +1875,15 @@ function RatesManager() {
       {adding && (
         <form onSubmit={handleAdd} className="bg-white border border-[#C9A84C] p-5 mb-5 grid grid-cols-2 md:grid-cols-6 gap-3 items-end">
           <div className="md:col-span-2">
-            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Route</label>
-            <input required value={newRow.route} onChange={(e) => setNewRow({ ...newRow, route: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="Nigeria → Country" />
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Route: Nigeria to</label>
+            <select required value={newRow.dest} onChange={(e) => setNewRow({ ...newRow, dest: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white">
+              <option value="" disabled>Choose destination country</option>
+              {DESTINATIONS.filter((d) => !rates.some((r) => standardRoute(r.route) === `Nigeria → ${d.name}`)).map((d) => <option key={d.code} value={d.code}>{d.name}</option>)}
+              <option value="other">Other country…</option>
+            </select>
+            {newRow.dest === "other" && (
+              <input required value={newRow.other} onChange={(e) => setNewRow({ ...newRow, other: e.target.value })} className="w-full mt-2 px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="Country name, e.g. Italy" />
+            )}
           </div>
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Air (₦/kg)</label>
@@ -1936,7 +1946,7 @@ function RatesManager() {
                   </>
                 ) : (
                   <>
-                    <td className="px-5 py-3 text-[#0B1929] font-medium">{r.route}</td>
+                    <td className="px-5 py-3"><RouteLabel route={r.route} /></td>
                     <td className="px-5 py-3 mono text-[#C9A84C] font-semibold">₦{r.air.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                     <td className="px-5 py-3 mono text-[#C9A84C] font-semibold">₦{r.sea.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                     <td className="px-5 py-3 mono text-[#4a5568]">{r.minKg} kg</td>

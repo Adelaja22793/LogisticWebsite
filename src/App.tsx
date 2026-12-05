@@ -3,6 +3,8 @@ import { useSiteContact, telHref } from "./siteContact";
 import { waNumber } from "./whatsapp";
 import AdminPanel from "./AdminPanel";
 import ClientPortal, { type LoginMode } from "./ClientPortal";
+import RouteLabel from "./RouteLabel";
+import { standardRoute } from "./routeFormat";
 import BankTransferBox from "./BankTransferBox";
 import { useInvoiceExtras, useVatPercent, vatLabel, describeExtra, DEFAULT_VAT } from "./invoiceExtras";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
@@ -502,7 +504,7 @@ function RatesSection({ onModal }: { onModal: (m: Modal) => void }) {
             <tbody>
               {rates.map((r, i) => (
                 <tr key={r.id} className={`border-b border-white/5 hover:bg-white/3 transition-colors ${i % 2 === 0 ? "" : "bg-white/2"}`}>
-                  <td className="py-4 text-white font-medium">{r.route}</td>
+                  <td className="py-4 pr-6"><RouteLabel route={r.route} dark /></td>
                   <td className="py-4 text-[#C9A84C] mono">₦{r.air.toLocaleString("en-NG")}/kg</td>
                   <td className="py-4 text-[#C9A84C] mono">₦{r.sea.toLocaleString("en-NG")}/kg</td>
                   <td className="py-4 text-white/50 mono">{r.minKg}kg</td>
@@ -951,7 +953,7 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
           .join("\n"),
         totals: `${packages.length} package type${packages.length > 1 ? "s" : ""}, ${totalPieces} piece${totalPieces > 1 ? "s" : ""} · actual ${actualKg.toFixed(2)} kg · volumetric ${volKg.toFixed(2)} kg`,
         chargeableWeight: chargeableKg ? `${chargeableKg.toFixed(2)} kg` : "",
-        estimate: hasEstimate ? `${naira(total)} (${rate!.route}, ₦${perKg.toLocaleString("en-NG")}/kg${doorCharge > 0 ? ` + doorstep ₦${doorPerKg.toLocaleString("en-NG")}/kg` : ""}${vatPercent > 0 ? ` incl. ${vatPercent}% VAT` : ""})` : "",
+        estimate: hasEstimate ? `${naira(total)} (${standardRoute(rate!.route)}, ₦${perKg.toLocaleString("en-NG")}/kg${doorCharge > 0 ? ` + doorstep ₦${doorPerKg.toLocaleString("en-NG")}/kg` : ""}${vatPercent > 0 ? ` incl. ${vatPercent}% VAT` : ""})` : "",
         cargo: form.cargo,
         notes: extraNote.trim(),
         receiveBy: form.receiveBy === "door" ? "Doorstep delivery" : form.receiveBy === "pickup" ? "Office pick-up" : "",
