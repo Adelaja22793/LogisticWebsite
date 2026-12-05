@@ -56,6 +56,7 @@ import {
 import DataTable, { type Column } from "./DataTable";
 import BackupPanel, { BackupReminder } from "./BackupPanel";
 import ExtrasManager from "./ExtrasManager";
+import RoutePicker from "./RoutePicker";
 import { useVatPercent, vatLabel } from "./invoiceExtras";
 import AdminShell, { type IconName, type ShellNavItem } from "./AdminShell";
 import { useSiteContact, setSiteContact, getSiteContact, type SiteContact } from "./siteContact";
@@ -1822,6 +1823,7 @@ function RatesManager() {
   };
 
   const commitEdit = async (id: string) => {
+    if (!editVals.route) { setErr("Please choose the destination country."); return; }
     const updated = {
       route: String(editVals.route ?? ""),
       air: parseFloat(String(editVals.air)) || 0,
@@ -1838,6 +1840,7 @@ function RatesManager() {
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!newRow.route) { setErr("Please choose the destination country."); return; }
     const ok = await persist([
       ...rates,
       {
@@ -1873,7 +1876,7 @@ function RatesManager() {
         <form onSubmit={handleAdd} className="bg-white border border-[#C9A84C] p-5 mb-5 grid grid-cols-2 md:grid-cols-6 gap-3 items-end">
           <div className="md:col-span-2">
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Route</label>
-            <input required value={newRow.route} onChange={(e) => setNewRow({ ...newRow, route: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="Nigeria → Country" />
+            <RoutePicker value={newRow.route} onChange={(route) => setNewRow({ ...newRow, route })} />
           </div>
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Air (₦/kg)</label>
@@ -1912,8 +1915,8 @@ function RatesManager() {
               <tr key={r.id} className="border-b border-[#d4cbbf]/40 hover:bg-[#F5F0E8]/50 transition-colors">
                 {editing === r.id ? (
                   <>
-                    <td className="px-5 py-3">
-                      <input value={String(editVals.route ?? "")} onChange={(e) => setEditVals({ ...editVals, route: e.target.value })} className="w-full px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm" />
+                    <td className="px-5 py-3 min-w-[200px]">
+                      <RoutePicker compact value={String(editVals.route ?? "")} onChange={(route) => setEditVals({ ...editVals, route })} />
                     </td>
                     <td className="px-5 py-3">
                       <input type="number" step="0.01" value={String(editVals.air ?? "")} onChange={(e) => setEditVals({ ...editVals, air: parseFloat(e.target.value) })} className="w-24 px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm mono" />
