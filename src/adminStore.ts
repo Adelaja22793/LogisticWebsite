@@ -368,7 +368,7 @@ export type ActivityEntry = {
   at: string;
   by: string;
   byName: string;
-  area: "shipment" | "enquiry" | "staff" | "rates" | "account" | "settings";
+  area: "shipment" | "enquiry" | "staff" | "rates" | "account" | "settings" | "customer";
   target: string;
   action: string;
   details: string[];
@@ -438,6 +438,28 @@ export async function updateStaff(
 
 export async function deleteStaff(username: string): Promise<void> {
   await request(`/admin/staff/${encodeURIComponent(username)}`, { method: "DELETE" }, true);
+}
+
+// ─── Customer accounts (owners only) ──────────────────────────────────────────
+
+export type CustomerAccount = {
+  id: string; name: string; phone: string; email: string; createdAt: string;
+  passwordChangedAt?: string; lastLoginAt?: string; suspended: boolean; shipments: number;
+};
+
+export async function loadCustomers(): Promise<CustomerAccount[]> {
+  return (await request<{ customers: CustomerAccount[] }>("/admin/customers", {}, true)).customers;
+}
+
+export async function updateCustomer(
+  id: string,
+  updates: Partial<{ name: string; email: string; suspended: boolean; password: string }>
+): Promise<void> {
+  await request(`/admin/customers/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(updates) }, true);
+}
+
+export async function deleteCustomer(id: string): Promise<void> {
+  await request(`/admin/customers/${encodeURIComponent(id)}`, { method: "DELETE" }, true);
 }
 
 // ─── Website enquiries ────────────────────────────────────────────────────────

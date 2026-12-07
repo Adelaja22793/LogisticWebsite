@@ -580,7 +580,7 @@ const who = (c: any) => c.get("session").username;
 // ─── Activity log ─────────────────────────────────────────────────────────────
 // One kv row per event under "log:<area>:<target>:<time>", so a shipment's history is a prefix query.
 
-type LogArea = "shipment" | "enquiry" | "staff" | "rates" | "account" | "settings";
+type LogArea = "shipment" | "enquiry" | "staff" | "rates" | "account" | "settings" | "customer";
 type ActivityEntry = {
   at: string; by: string; byName: string; area: LogArea; target: string;
   action: string; details: string[]; ownerOnly?: boolean;
@@ -1241,11 +1241,26 @@ type ClientProfile = { name: string; phone: string; address: string; city: strin
 
 async function issueClientToken(email: string) {
   const expiresAt = Date.now() + CLIENT_TOKEN_TTL_MS;
-  const payload = b64url(enc.encode(JSON.stringify({ c: email, exp: expiresAt })));
+  const payload = b64url(enc.encode(JSON.stringify({ c: email, exp: expiresAt, iat: Date.now() })));
   return { token: `${payload}.${await hmac(payload)}`, expiresAt, email };
 }
 
+/** A client token's id, or null when it's invalid, expired, or its account was suspended or signed out by staff. */
 async function verifyClientToken(token: string | undefined): Promise<string | null> {
+  const id = await readClientToken(token);
+  if (!id || !isPhoneId(id)) return id;
+  const acc: ClientAccount | undefined = await kv.get(accountKey(id.slice(4)));
+  if (!acc) return id;
+  if (acc.suspended) return null;
+  if (acc.signedOutAt) {
+    const [payload] = (token as string).split(".");
+    const iat = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/"))).iat;
+    if (typeof iat !== "number" || iat < Date.parse(acc.signedOutAt)) return null;
+  }
+  return id;
+}
+
+async function readClientToken(token: string | undefined): Promise<string | null> {
   if (!token) return null;
   const [payload, sig] = token.split(".");
   if (!payload || !sig || !safeEqual(sig, await hmac(payload))) return null;
@@ -1438,6 +1453,9 @@ app.post(`${P}/client/login-ref`, async (c) => {
       return invalid();
     }
     await clearAttempts("ref-fail", ref);
+    const acc: ClientAccount | undefined = await kv.get(accountKey(phone));
+    if (acc?.suspended) return c.json({ error: SUSPENDED_MSG }, 403);
+    if (acc) await kv.set(accountKey(phone), { ...acc, lastLoginAt: new Date().toISOString() });
     return c.json(await issueClientToken(`tel:${phone}`));
   } catch (e) {
     console.log("POST /client/login-ref failed:", e);
@@ -1451,7 +1469,19 @@ app.post(`${P}/client/login-ref`, async (c) => {
 // registering needs one of its tracking numbers, so nobody can open an account on someone else's number.
 
 const accountKey = (digits: string) => `clientaccount:${digits}`;
-type ClientAccount = { name: string; phone: string; email: string; salt: string; hash: string; createdAt: string; passwordChangedAt?: string };
+type ClientAccount = {
+  name: string; phone: string; email: string; salt: string; hash: string; createdAt: string; passwordChangedAt?: string;
+  /** Set by staff: the customer can't sign in with this phone number. */
+  suspended?: boolean;
+  /** Sign-ins (tokens) issued before this time no longer work, after staff reset the password or suspend. */
+  signedOutAt?: string;
+  lastLoginAt?: string;
+};
+const SUSPENDED_MSG = "This account has been suspended. Please contact our office.";
+/** The customer account for a phone sign-in id ("tel:<digits>"), if there is one. */
+async function accountFor(id: string): Promise<ClientAccount | undefined> {
+  return isPhoneId(id) ? kv.get(accountKey(id.slice(4))) : undefined;
+}
 
 app.post(`${P}/client/register`, async (c) => {
   try {
@@ -1520,6 +1550,8 @@ app.post(`${P}/client/login-password`, async (c) => {
       return invalid();
     }
     await clearAttempts("pw-fail", digits);
+    if (acc.suspended) return c.json({ error: SUSPENDED_MSG }, 403);
+    await kv.set(accountKey(digits), { ...acc, lastLoginAt: new Date().toISOString() });
     return c.json(await issueClientToken(`tel:${digits}`));
   } catch (e) {
     console.log("POST /client/login-password failed:", e);
@@ -1658,6 +1690,7 @@ app.put(`${P}/client/password`, async (c) => {
     const latest = acc ? undefined : (await clientShipments(id))[0];
     const salt = newSalt();
     const next: ClientAccount = {
+      ...(acc ?? {}),
       name: acc?.name || profile?.name || latest?.clientName || "",
       phone: acc?.phone || profile?.phone || latest?.clientPhone || `+${digits}`,
       email: acc?.email || (latest?.clientEmail || "").trim().toLowerCase(),
@@ -1670,6 +1703,109 @@ app.put(`${P}/client/password`, async (c) => {
   } catch (e) {
     console.log("PUT /client/password failed:", e);
     return c.json({ error: "Could not save your password." }, 500);
+  }
+});
+
+// ─── Customer accounts, managed by owners in admin ────────────────────────────
+
+app.use(`${P}/admin/customers/*`, async (c, next) => {
+  if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can manage customer accounts." }, 403);
+  return next();
+});
+app.use(`${P}/admin/customers`, async (c, next) => {
+  if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can manage customer accounts." }, 403);
+  return next();
+});
+
+function publicCustomer(digits: string, a: ClientAccount, shipments = 0) {
+  return {
+    id: digits, name: a.name, phone: a.phone || `+${digits}`, email: a.email || "", createdAt: a.createdAt,
+    passwordChangedAt: a.passwordChangedAt, lastLoginAt: a.lastLoginAt, suspended: !!a.suspended, shipments,
+  };
+}
+
+app.get(`${P}/admin/customers`, async (c) => {
+  try {
+    const [accounts, phones] = await Promise.all([
+      kv.pages("clientaccount:", "value"),
+      kv.pages("shipment:", "key, ph:value->>clientPhone"),
+    ]);
+    const counts = new Map<string, number>();
+    for (const r of phones) {
+      const d = waNumber(r.ph);
+      if (d) counts.set(d, (counts.get(d) || 0) + 1);
+    }
+    const list = accounts
+      .map((r: any) => { const d = String(r.key).slice("clientaccount:".length); return publicCustomer(d, r.value, counts.get(d) || 0); })
+      .sort((a: any, b: any) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+    return c.json({ customers: list });
+  } catch (e) {
+    console.log("GET /admin/customers failed:", e);
+    return c.json({ error: "Could not load customer accounts" }, 500);
+  }
+});
+
+app.put(`${P}/admin/customers/:id`, async (c) => {
+  try {
+    const digits = c.req.param("id").replace(/\D/g, "");
+    const acc: ClientAccount | undefined = await kv.get(accountKey(digits));
+    if (!acc) return c.json({ error: "Customer account not found." }, 404);
+    const b = await c.req.json().catch(() => ({}));
+    const next: ClientAccount = { ...acc };
+    const now = new Date().toISOString();
+    const changes: string[] = [];
+    if (b.name !== undefined) {
+      const name = str(b.name, 120);
+      if (!name) return c.json({ error: "Full name is required." }, 400);
+      if (name !== acc.name) changes.push(changeLine("Name", acc.name, name));
+      next.name = name;
+    }
+    if (b.email !== undefined) {
+      const email = normEmail(b.email);
+      if (email && !EMAIL_RE.test(email)) return c.json({ error: "Please enter a valid email address, or leave it empty." }, 400);
+      if (email !== (acc.email || "")) changes.push(changeLine("Email", acc.email || "—", email || "—"));
+      next.email = email;
+    }
+    if (b.suspended !== undefined) {
+      next.suspended = Boolean(b.suspended);
+      if (next.suspended !== !!acc.suspended) changes.push(next.suspended ? "Suspended" : "Reactivated");
+      if (next.suspended) next.signedOutAt = now;
+    }
+    if (b.password !== undefined) {
+      const password = typeof b.password === "string" ? b.password : "";
+      if (password.length < 8 || password.length > 200) return c.json({ error: "Please choose a password of at least 8 characters." }, 400);
+      next.salt = newSalt();
+      next.hash = await hashPassword(password, next.salt);
+      next.passwordChangedAt = now;
+      next.signedOutAt = now; // signs them out everywhere
+      changes.push("Password reset by staff");
+    }
+    await kv.set(accountKey(digits), next);
+    if (b.name !== undefined) {
+      const id = `tel:${digits}`;
+      const prev = (await kv.get(profileKey(id))) as ClientProfile | undefined;
+      if (prev) await kv.set(profileKey(id), { ...prev, name: next.name, updatedAt: now });
+    }
+    if (changes.length) await logBy(c, "customer", `+${digits}`, "Updated customer account", [`Customer: ${next.name}`, ...changes], true);
+    return c.json({ customer: publicCustomer(digits, next) });
+  } catch (e) {
+    console.log("PUT /admin/customers failed:", e);
+    return c.json({ error: "Could not update customer account" }, 500);
+  }
+});
+
+// Deletes the sign-in account only. Their shipments and enquiries stay; they can register again later.
+app.delete(`${P}/admin/customers/:id`, async (c) => {
+  try {
+    const digits = c.req.param("id").replace(/\D/g, "");
+    const acc: ClientAccount | undefined = await kv.get(accountKey(digits));
+    if (!acc) return c.json({ error: "Customer account not found." }, 404);
+    await kv.del(accountKey(digits));
+    await logBy(c, "customer", `+${digits}`, "Deleted customer account", [`Customer: ${acc.name}`, "Shipments and enquiries were kept"], true);
+    return c.json({ ok: true });
+  } catch (e) {
+    console.log("DELETE /admin/customers failed:", e);
+    return c.json({ error: "Could not delete customer account" }, 500);
   }
 });
 

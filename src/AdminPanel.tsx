@@ -56,6 +56,7 @@ import {
 import DataTable, { type Column } from "./DataTable";
 import BackupPanel, { BackupReminder } from "./BackupPanel";
 import ExtrasManager from "./ExtrasManager";
+import CustomersManager from "./CustomersManager";
 import RoutePicker from "./RoutePicker";
 import { useVatPercent, vatLabel } from "./invoiceExtras";
 import AdminShell, { type IconName, type ShellNavItem } from "./AdminShell";
@@ -1224,7 +1225,7 @@ function StatusEditor({ shipment: opened, onSaved, onClose }: { shipment: Shipme
 
 const AREA_LABEL: Record<ActivityEntry["area"], string> = {
   shipment: "Shipment", enquiry: "Enquiry", staff: "Staff", rates: "Rates", account: "Sign-in",
-  settings: "Website details",
+  settings: "Website details", customer: "Customer",
 };
 const whenText = (iso: string) =>
   new Date(iso).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -2832,7 +2833,7 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
 // ─── Admin Panel ──────────────────────────────────────────────────────────────
 
 type NavItem = ShellNavItem & { id: Tab; icon: IconName };
-type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "reports" | "staff" | "activity" | "contact" | "backup";
+type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "reports" | "staff" | "customers" | "activity" | "contact" | "backup";
 
 export default function AdminPanel({ onExit }: { onExit: () => void }) {
   const [authed, setAuthed] = useState(() => isLoggedIn());
@@ -2871,6 +2872,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
       { id: "register", label: "Register Shipment", icon: "plus" },
       { id: "shipments", label: "All Shipments", icon: "package", count: shipments.length || undefined },
       { id: "enquiries", label: "Enquiries", icon: "inbox", badge: newEnquiries || undefined },
+      ...(isOwner ? [{ id: "customers" as Tab, label: "Customer Accounts", icon: "users" as IconName }] : []),
     ] },
     { title: "Business", items: [
       { id: "rates", label: "Rates & Add-ons", icon: "tag" },
@@ -2997,6 +2999,12 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
         {tab === "staff" && me.role === "owner" && (
           <div className="bg-white border border-[#d4cbbf] p-8">
             <StaffManager me={me} />
+          </div>
+        )}
+
+        {tab === "customers" && isOwner && (
+          <div className="bg-white border border-[#d4cbbf] p-5 sm:p-8">
+            <CustomersManager />
           </div>
         )}
 
