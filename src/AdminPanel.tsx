@@ -56,6 +56,7 @@ import {
 import DataTable, { type Column } from "./DataTable";
 import BackupPanel, { BackupReminder } from "./BackupPanel";
 import ExtrasManager from "./ExtrasManager";
+import { EMAIL_SENDING_ENABLED } from "./emailSettings";
 import CustomersManager from "./CustomersManager";
 import RoutePicker from "./RoutePicker";
 import { useVatPercent, vatLabel } from "./invoiceExtras";
@@ -334,7 +335,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
 
   const [form, setForm] = useState(() => (fromEnquiry ? { ...blank, ...formFromEnquiry(fromEnquiry) } : blank));
   const [done, setDone] = useState<Shipment | null>(null);
-  const [notifyClient, setNotifyClient] = useState(true);
+  const [notifyClient, setNotifyClient] = useState(EMAIL_SENDING_ENABLED);
   const [notified, setNotified] = useState<NotifyResult>(null);
   const [printDoc, setPrintDoc] = useState<"waybill" | "labels" | null>(null);
   const [pkgs, setPkgs] = useState<PkgRow[]>(() => (fromEnquiry ? pkgRowsFromEnquiry(fromEnquiry) : [newPkgRow(1)]));
@@ -688,6 +689,7 @@ function NotifyCheckbox({ checked, onChange, email, label, hint }: {
   checked: boolean; onChange: (v: boolean) => void; email: string; label: string; hint?: string;
 }) {
   const hasEmail = VALID_EMAIL.test((email || "").trim());
+  if (!EMAIL_SENDING_ENABLED) return null;
   return (
     <label className={`flex items-start gap-3 bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-3 text-sm ${hasEmail ? "cursor-pointer" : "opacity-60"}`}>
       <input
@@ -708,7 +710,7 @@ function NotifyCheckbox({ checked, onChange, email, label, hint }: {
 }
 
 function NotifyNote({ notified, email }: { notified: NotifyResult; email: string }) {
-  if (!notified) return null;
+  if (!notified || !EMAIL_SENDING_ENABLED) return null;
   return notified.ok ? (
     <p className="text-green-700 text-xs text-center mb-4">✉ Email sent to {email}</p>
   ) : (
@@ -956,7 +958,7 @@ function StatusEditor({ shipment: opened, onSaved, onClose }: { shipment: Shipme
   const [saved, setSaved] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveErr, setSaveErr] = useState("");
-  const [notifyClient, setNotifyClient] = useState(true);
+  const [notifyClient, setNotifyClient] = useState(EMAIL_SENDING_ENABLED);
   const [notified, setNotified] = useState<NotifyResult>(null);
   const changed = status !== shipment.status || location !== shipment.location || eta !== shipment.eta;
 
@@ -1420,7 +1422,7 @@ function BulkUpdateDialog({ shipments, onClose, onDone, onFinished }: {
   const [eta, setEta] = useState("");
   const [batch, setBatch] = useState("");
   const [step, setStep] = useState("");
-  const [notifyClient, setNotifyClient] = useState(true);
+  const [notifyClient, setNotifyClient] = useState(EMAIL_SENDING_ENABLED);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState(0);
   const [result, setResult] = useState<{ ok: number; failed: { ref: string; error: string }[]; emailed: number; updated: Shipment[] } | null>(null);
@@ -1549,13 +1551,13 @@ function BulkUpdateDialog({ shipments, onClose, onDone, onFinished }: {
                 {STEP_LABELS.map((l) => <option key={l} value={l}>Tick "{l}" (and earlier steps) with today's date</option>)}
               </select>
             </div>
-            <label className={`flex items-start gap-3 bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-3 text-sm ${withEmail ? "cursor-pointer" : "opacity-60"}`}>
+            {EMAIL_SENDING_ENABLED && <label className={`flex items-start gap-3 bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-3 text-sm ${withEmail ? "cursor-pointer" : "opacity-60"}`}>
               <input type="checkbox" className="mt-0.5 w-4 h-4 accent-[#C9A84C]" checked={withEmail > 0 && notifyClient} disabled={!withEmail} onChange={(e) => setNotifyClient(e.target.checked)} />
               <span>
                 <span className="text-[#0B1929] font-medium">Email each customer about this update</span>
                 <span className="block text-xs text-[#4a5568] mt-0.5">{withEmail} of {shipments.length} have an email address · only sent when status, location or ETA changes</span>
               </span>
-            </label>
+            </label>}
             <div className="bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-2 max-h-36 overflow-y-auto text-xs space-y-0.5">
               {shipments.map((s) => <div key={s.ref}><span className="mono text-[#C9A84C]">{s.ref}</span> · {s.clientName} · <span className="text-[#4a5568]">{s.status}</span></div>)}
             </div>
@@ -2704,9 +2706,16 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
               <button onClick={() => setOpen(isOpen ? null : e.id)} className="w-full text-left px-4 py-3 flex items-center gap-4 flex-wrap md:flex-nowrap">
                 {isNew && <span className="w-2 h-2 rounded-full bg-[#C9A84C] flex-shrink-0" aria-label="New" />}
                 <span className="text-[#0B1929] text-sm font-semibold flex-shrink-0">{e.name}</span>
+                {e.type !== "enquiry" && (
+                  <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 bg-[#0B1929] text-white flex-shrink-0">{e.type === "contact" ? "Message" : "Quote request"}</span>
+                )}
                 <span className="text-[#4a5568] text-xs truncate flex-1 min-w-0">
-                  {e.details.origin || "—"} → {e.details.destination || "—"} · {e.details.service || ""}
-                  {t ? ` · ${t.pieces} pcs, ${t.actualKg.toFixed(1)}kg` : ""}
+                  {e.type === "contact" ? (e.details.message || "") : e.type === "quote" ? `${e.details.route || "—"} · ${e.details.service || ""}${e.details.weight ? ` · ${e.details.weight}kg` : ""}` : (
+                    <>
+                      {e.details.origin || "—"} → {e.details.destination || "—"} · {e.details.service || ""}
+                      {t ? ` · ${t.pieces} pcs, ${t.actualKg.toFixed(1)}kg` : ""}
+                    </>
+                  )}
                 </span>
                 <span className="text-[#4a5568] text-xs mono flex-shrink-0">{fmtDateTime(e.createdAt)}</span>
                 <span className="text-[#C9A84C] text-xs flex-shrink-0">{isOpen ? "▲" : "▼"}</span>
@@ -2729,14 +2738,23 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
                     </div>
                   </div>
 
-                  <div className="grid md:grid-cols-4 gap-4">
+                  {e.type !== "enquiry" && (
+                    <div className="grid md:grid-cols-3 gap-4">
+                      {field("Service", e.details.service)}
+                      {field("Route", e.details.route)}
+                      {field("Weight (kg)", e.details.weight)}
+                      <div className="md:col-span-3">{field("Message", e.details.message)}</div>
+                    </div>
+                  )}
+
+                  {e.type === "enquiry" && <div className="grid md:grid-cols-4 gap-4">
                     {field("Origin", e.details.origin)}
                     {field("Destination", e.details.destination)}
                     {field("Service", e.details.service)}
                     {field("Preferred ship date", e.details.shipDate)}
-                  </div>
+                  </div>}
 
-                  <div>
+                  {e.type === "enquiry" && <div>
                     <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-2">Packages</div>
                     {pk ? (
                       <div className="overflow-x-auto">
@@ -2771,7 +2789,7 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
                     ) : (
                       <div className="text-sm text-[#0B1929] whitespace-pre-wrap">{e.details.packages || "—"}</div>
                     )}
-                  </div>
+                  </div>}
 
                   <div className="grid md:grid-cols-2 gap-4">
                     {field("Cargo description", e.details.cargo)}
@@ -2785,7 +2803,7 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
                     </div>
                   )}
 
-                  {e.emailed === false && (
+                  {EMAIL_SENDING_ENABLED && e.emailed === false && (
                     <p className="text-xs text-amber-700">The email notification for this enquiry didn't send — it's only here.</p>
                   )}
 
@@ -2796,7 +2814,7 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
                     >
                       Reply by Email
                     </a>
-                    {onRegister && (
+                    {onRegister && e.type === "enquiry" && (
                       <button onClick={() => onRegister(e)} className="text-xs px-3 py-1.5 border border-[#C9A84C] text-[#0B1929] hover:bg-[#F5F0E8]">
                         📦 Register as Shipment
                       </button>

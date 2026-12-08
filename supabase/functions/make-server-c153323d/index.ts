@@ -708,7 +708,13 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Per-IP limit on website forms: 10 per 10 minutes.
 const rateLimited = async (ip: string) => (await attempts("form", ip, 10 * 60 * 1000)) > 10;
 
+// Email sending (Resend) is switched off for now: nothing is emailed, everything is still saved in admin.
+// Set to true to turn emails back on (the website has the same switch in src/emailSettings.ts).
+const EMAIL_SENDING_ENABLED = false;
+const EMAIL_OFF = "Email sending is turned off";
+
 async function sendEnquiryEmail(e: Enquiry): Promise<{ ok: boolean; error?: string }> {
+  if (!EMAIL_SENDING_ENABLED) return { ok: false, error: EMAIL_OFF };
   const apiKey = Deno.env.get("RESEND_API_KEY");
   if (!apiKey) return { ok: false, error: "RESEND_API_KEY not set" };
   // Lowercased: Resend's test sender compares the recipient to the account email case-sensitively.
@@ -788,9 +794,10 @@ app.post(`${P}/enquiries`, async (c) => {
     const id = `${createdAt.replace(/[-:.TZ]/g, "")}-${b64url(crypto.getRandomValues(new Uint8Array(4)))}`;
     const enquiry: Enquiry = { id, type, name, email, phone, details, createdAt };
 
-    if (type === "enquiry") {
+    // With email sending off, contact messages and quote requests are saved to the admin inbox too.
+    if (type === "enquiry" || !EMAIL_SENDING_ENABLED) {
       // Shipping enquiries are saved first, so they're never lost even if the email fails.
-      enquiry.packageList = sanitizePackages(b.packageList);
+      if (type === "enquiry") enquiry.packageList = sanitizePackages(b.packageList);
       enquiry.status = "new";
       enquiry.emailed = false;
       await kv.set(enquiryKey(id), enquiry);
@@ -1340,6 +1347,7 @@ function clientEnquiryView(e: Enquiry) {
 }
 
 async function sendLoginCodeEmail(email: string, code: string): Promise<{ ok: boolean; error?: string }> {
+  if (!EMAIL_SENDING_ENABLED) return { ok: false, error: EMAIL_OFF };
   const apiKey = Deno.env.get("RESEND_API_KEY");
   if (!apiKey) return { ok: false, error: "RESEND_API_KEY not set" };
   const from = Deno.env.get("MAIL_FROM") || "Hamsy-G Website <onboarding@resend.dev>";
@@ -1494,7 +1502,7 @@ app.post(`${P}/client/register`, async (c) => {
     const ref = str(b.ref, 40).toUpperCase().replace(/\s/g, "");
     if (!name) return c.json({ error: "Please enter your full name." }, 400);
     if (!digits) return c.json({ error: "Please enter a full phone number, e.g. 0803 111 2222." }, 400);
-    if (email && !EMAIL_RE.test(email)) return c.json({ error: "Please enter a valid email address, or leave it empty." }, 400);
+    if (!email || !EMAIL_RE.test(email)) return c.json({ error: "Please enter a valid email address." }, 400);
     if (password.length < 8 || password.length > 200) return c.json({ error: "Please choose a password of at least 8 characters." }, 400);
 
     const ip = (c.req.header("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
@@ -2074,6 +2082,7 @@ async function sendShipmentUpdateEmail(
 ): Promise<{ ok: boolean; error?: string }> {
   const to = (s.clientEmail || "").trim().toLowerCase();
   if (!EMAIL_RE.test(to)) return { ok: false, error: "No valid customer email on this shipment" };
+  if (!EMAIL_SENDING_ENABLED) return { ok: false, error: EMAIL_OFF };
   const apiKey = Deno.env.get("RESEND_API_KEY");
   if (!apiKey) return { ok: false, error: "RESEND_API_KEY not set" };
   const from = Deno.env.get("MAIL_FROM") || "Hamsy-G Website <onboarding@resend.dev>";

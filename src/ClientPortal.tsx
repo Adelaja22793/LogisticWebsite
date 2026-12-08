@@ -187,8 +187,8 @@ function RegisterForm({ onSignedIn, onSignIn }: { onSignedIn: () => void; onSign
         <p className="text-[11px] text-[#4a5568] mt-1">You'll sign in with this number. Give us the same number when you book.</p>
       </div>
       <div>
-        <label className={label} htmlFor="rg-email">Email <span className="normal-case tracking-normal">(optional)</span></label>
-        <input id="rg-email" type="email" autoComplete="email" value={f.email} onChange={(e) => set({ email: e.target.value })} className={input} placeholder="you@example.com" />
+        <label className={label} htmlFor="rg-email">Email *</label>
+        <input id="rg-email" required type="email" autoComplete="email" value={f.email} onChange={(e) => set({ email: e.target.value })} className={input} placeholder="you@example.com" />
       </div>
       <div className="grid sm:grid-cols-2 gap-4">
         <div>
