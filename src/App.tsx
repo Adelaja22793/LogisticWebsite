@@ -269,11 +269,11 @@ function Hero({ onModal, onNav, signedIn }: { onModal: (m: Modal) => void; onNav
           </div>
 
           <h1 className="serif text-5xl lg:text-7xl text-white leading-[1.05] mb-6">
-            Your Cargo,
+            Your Path to
             <br />
-            <span className="text-[#C9A84C]">Delivered</span>
+            <span className="text-[#C9A84C]">Smooth</span>
             <br />
-            Worldwide.
+            Deliveries.
           </h1>
 
           <p className="text-white/60 text-lg leading-relaxed mb-10 max-w-md">
@@ -774,7 +774,7 @@ function Footer({ onNav, onAdmin }: { onNav: (p: NavPage) => void; onAdmin?: () 
               <BrandLogo size={52} />
               <div>
                 <div className="text-white font-semibold text-sm">Hamsy-G Global Logistics LTD</div>
-                <div className="text-[#C9A84C] text-xs tracking-widest uppercase">Freight & Forwarding</div>
+                <div className="text-[#C9A84C] text-xs italic">Your Path to Smooth Deliveries</div>
               </div>
             </div>
             <p className="text-white/40 text-sm leading-relaxed max-w-xs">

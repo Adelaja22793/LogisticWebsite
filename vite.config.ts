@@ -9,7 +9,7 @@ import fs from 'node:fs'
 const siteConfigurationPath = path.resolve(__dirname, '.figma/make/site.json')
 const siteConfiguration: FigmaSiteConfiguration = fs.existsSync(siteConfigurationPath)
   ? JSON.parse(fs.readFileSync(siteConfigurationPath, 'utf8'))
-  : { title: 'Logistics' }
+  : { title: 'Hamsy-G Global Logistics | Your Path to Smooth Deliveries' }
 
 // Vite config — https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
