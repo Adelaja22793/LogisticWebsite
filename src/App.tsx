@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import BrandLogo from "./BrandLogo";
 import { useSiteContact, telHref } from "./siteContact";
 import { waNumber } from "./whatsapp";
 import AdminPanel from "./AdminPanel";
@@ -144,9 +145,7 @@ function NavBar({ activePage, onNav, clientSignedIn, onAccount }: { activePage: 
       <div className="max-w-7xl mx-auto px-6 flex items-center justify-between">
         {/* Logo */}
         <button onClick={() => onNav("home")} className="flex items-center gap-3 group">
-          <div className="w-10 h-10 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] font-bold text-lg" style={{ clipPath: "polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%)" }}>
-            H
-          </div>
+          <BrandLogo size={44} />
           <div className="text-left">
             <div className="text-white font-semibold text-sm leading-tight tracking-wide">Hamsy-G Global</div>
             <div className="text-[#C9A84C] text-xs tracking-widest uppercase">Logistics LTD</div>
@@ -772,9 +771,7 @@ function Footer({ onNav, onAdmin }: { onNav: (p: NavPage) => void; onAdmin?: () 
         <div className="grid md:grid-cols-4 gap-10 pb-12 border-b border-white/10">
           <div className="md:col-span-2">
             <div className="flex items-center gap-3 mb-5">
-              <div className="w-10 h-10 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] font-bold text-lg" style={{ clipPath: "polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%)" }}>
-                H
-              </div>
+              <BrandLogo size={52} />
               <div>
                 <div className="text-white font-semibold text-sm">Hamsy-G Global Logistics LTD</div>
                 <div className="text-[#C9A84C] text-xs tracking-widest uppercase">Freight & Forwarding</div>
@@ -1748,7 +1745,7 @@ function ChatWidget({ onEnquiry }: { onEnquiry: () => void }) {
         >
           {/* Header */}
           <div className="bg-[#0B1929] px-4 py-3 flex items-center gap-3">
-            <div className="w-9 h-9 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] font-bold text-sm flex-shrink-0" style={{ clipPath: "polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%)" }}>H</div>
+            <BrandLogo size={36} />
             <div className="flex-1 min-w-0">
               <div className="text-white text-sm font-semibold">Hamsy-G Assistant</div>
               <div className="text-white/50 text-[11px]">AI assistant · answers may need confirming</div>

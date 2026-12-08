@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import BrandLogo from "./BrandLogo";
 import { shrinkImage, SignaturePad, PodViewer, podDate } from "./ProofOfDelivery";
 import { buildWaybillHtml, buildLabelsHtml, buildManyLabelsHtml, type Receiver } from "./waybill";
 import {
@@ -161,12 +162,7 @@ function Login({ onLogin }: { onLogin: () => void }) {
     <div className="min-h-screen bg-[#0B1929] flex items-center justify-center px-4">
       <div className="w-full max-w-sm bg-white p-8">
         <div className="flex items-center gap-3 mb-8">
-          <div
-            className="w-10 h-10 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] font-bold text-lg"
-            style={{ clipPath: "polygon(50% 0%,100% 25%,100% 75%,50% 100%,0% 75%,0% 25%)" }}
-          >
-            H
-          </div>
+          <BrandLogo size={48} />
           <div>
             <div className="text-[#0B1929] font-semibold text-sm">Hamsy-G Admin</div>
             <div className="text-[#C9A84C] text-xs tracking-widest uppercase">Staff Portal</div>

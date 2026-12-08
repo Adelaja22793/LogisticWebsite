@@ -1,6 +1,7 @@
 // Admin portal frame: a sidebar on computers (collapsible), and on phones a top bar,
 // a slide-out menu and a bottom bar with the most used pages.
 import { useEffect, useState, type ReactNode } from "react";
+import BrandLogo from "./BrandLogo";
 
 export type IconName =
   | "dashboard" | "plus" | "package" | "inbox" | "tag" | "chart" | "globe" | "users" | "history"
@@ -38,7 +39,7 @@ export function Icon({ name, size = 18, className = "" }: { name: IconName; size
 export type ShellNavItem = { id: string; label: string; icon: IconName; badge?: number; count?: number };
 
 const Logo = () => (
-  <div className="w-9 h-9 shrink-0 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] font-bold" style={{ clipPath: "polygon(50% 0%,100% 25%,100% 75%,50% 100%,0% 75%,0% 25%)" }}>H</div>
+  <BrandLogo size={38} />
 );
 
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
