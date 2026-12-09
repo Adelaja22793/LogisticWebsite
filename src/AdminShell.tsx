@@ -116,12 +116,12 @@ export default function AdminShell({ me, groups, tab, title, onTab, onExit, onLo
 
   const userCard = (compact: boolean) => (
     <div className="border-t border-white/10 p-3 space-y-1">
-      <div className={`flex items-center gap-3 px-2 py-2 ${compact ? "justify-center" : ""}`} title={compact ? `${me.name} · ${me.role}` : undefined}>
+      <div className={`flex items-center gap-3 px-2 py-2 ${compact ? "justify-center" : ""}`} title={compact ? `${me.name} · ${me.role === "owner" ? "owner" : "admin"}` : undefined}>
         <div className="w-9 h-9 shrink-0 rounded-full bg-[#C9A84C]/20 text-[#C9A84C] text-sm font-semibold flex items-center justify-center">{initials(me.name)}</div>
         {!compact && (
           <div className="min-w-0">
             <div className="text-white text-sm font-medium truncate">{me.name}</div>
-            <div className="text-white/40 text-[11px] mono truncate">{me.username} · {me.role}</div>
+            <div className="text-white/40 text-[11px] mono truncate">{me.username} · {me.role === "owner" ? "owner" : "admin"}</div>
           </div>
         )}
       </div>

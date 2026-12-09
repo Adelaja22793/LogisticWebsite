@@ -664,7 +664,7 @@ const changeLine = (label: string, a: string, b: string) => `${label}: ${a || "â
 
 app.get(`${P}/health`, (c) => c.json({ status: "ok" }));
 
-// Company contact details shown on the website, invoices and waybills. Any staff member can change them.
+// Company contact details shown on the website, invoices and waybills. Only owners can change them.
 const CONTACT_KEY = "settings:contact";
 type SiteContact = {
   phone: string; whatsapp: string; email: string; address: string; hours: string;
@@ -2212,6 +2212,7 @@ ${rows.map(([k, v]) => `<tr><td style="padding:10px 20px;border-bottom:1px solid
 }
 
 app.put(`${P}/admin/site-contact`, async (c) => {
+  if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can change the website details." }, 403);
   try {
     const b = await c.req.json().catch(() => ({}));
     const next: SiteContact = {

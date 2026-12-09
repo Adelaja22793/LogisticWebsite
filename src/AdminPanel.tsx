@@ -2733,8 +2733,8 @@ function StaffManager({ me }: { me: StaffUser }) {
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Role</label>
             <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })} className={`${input} bg-white`}>
-              <option value="staff">Staff</option>
-              <option value="owner">Owner (can manage staff)</option>
+              <option value="staff">Admin (day-to-day work)</option>
+              <option value="owner">Owner (full access)</option>
             </select>
           </div>
           <button type="submit" disabled={busy} className="btn-gold px-6 py-2.5 text-sm rounded-sm disabled:opacity-60">Create Account</button>
@@ -2767,10 +2767,10 @@ function StaffManager({ me }: { me: StaffUser }) {
                     <select
                       disabled={self || busy}
                       value={a.role}
-                      onChange={(e) => run(() => updateStaff(a.username, { role: e.target.value as Role }), `${a.name} is now ${e.target.value === "owner" ? "an owner" : "staff"}.`)}
+                      onChange={(e) => run(() => updateStaff(a.username, { role: e.target.value as Role }), `${a.name} is now ${e.target.value === "owner" ? "an owner" : "an admin"}.`)}
                       className="px-2 py-1 border border-[#d4cbbf] text-xs bg-white disabled:opacity-60"
                     >
-                      <option value="staff">Staff</option>
+                      <option value="staff">Admin</option>
                       <option value="owner">Owner</option>
                     </select>
                   </td>
@@ -3093,12 +3093,15 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
     ] },
     { title: "Business", items: [
       { id: "rates", label: "Rates & Add-ons", icon: "tag" },
-      { id: "reports", label: "Reports", icon: "chart" },
+      ...(isOwner ? [{ id: "reports" as Tab, label: "Reports", icon: "chart" as IconName }] : []),
     ] },
-    { title: "Settings", items: [
-      { id: "contact", label: "Website Details", icon: "globe" },
-      ...(isOwner ? [{ id: "staff" as Tab, label: "Staff Accounts", icon: "users" as IconName }, { id: "activity" as Tab, label: "Activity Log", icon: "history" as IconName }, { id: "backup" as Tab, label: "Backup", icon: "download" as IconName }] : []),
-    ] },
+    // Settings are for owners only; admins don't see this group.
+    ...(isOwner ? [{ title: "Settings", items: [
+      { id: "contact" as Tab, label: "Website Details", icon: "globe" as IconName },
+      { id: "staff" as Tab, label: "Staff Accounts", icon: "users" as IconName },
+      { id: "activity" as Tab, label: "Activity Log", icon: "history" as IconName },
+      { id: "backup" as Tab, label: "Backup", icon: "download" as IconName },
+    ] }] : []),
   ];
   const current = groups.flatMap((g) => g.items).find((i) => i.id === tab);
 
@@ -3227,9 +3230,9 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
 
         {tab === "activity" && me.role === "owner" && <ActivityLog />}
 
-        {tab === "reports" && <ReportsView shipments={shipments} preparedBy={me.name} showProfit={me.role === "owner"} />}
+        {tab === "reports" && isOwner && <ReportsView shipments={shipments} preparedBy={me.name} showProfit={me.role === "owner"} />}
 
-        {tab === "contact" && <SiteContactEditor />}
+        {tab === "contact" && isOwner && <SiteContactEditor />}
 
         {tab === "backup" && isOwner && <BackupPanel />}
 
