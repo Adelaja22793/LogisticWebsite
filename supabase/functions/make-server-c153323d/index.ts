@@ -752,7 +752,7 @@ const ENQUIRY_FIELDS: Record<EnquiryType, Record<string, string>> = {
     service: "Service", origin: "Origin", destination: "Destination", shipDate: "Preferred shipping date",
     packages: "Packages", totals: "Totals",
     chargeableWeight: "Chargeable weight", estimate: "Website estimate", cargo: "Cargo description", notes: "Additional notes",
-    receiveBy: "Delivery option", addOns: "Extra services",
+    receiveBy: "Delivery option", addOns: "Extra services", receiver: "Receiver",
   },
   quote: { service: "Service", route: "Route", weight: "Weight (kg)", cargo: "Cargo description" },
 };
@@ -1882,6 +1882,61 @@ app.use(`${P}/client/*`, async (c, next) => {
   return next();
 });
 
+// ─── Saved receivers (the customer's address book for bookings) ──────────────
+const receiversKey = (id: string) => `clientreceivers:${id}`;
+const receiverId = (r: ShipmentReceiver) => `${r.name.toLowerCase().replace(/\s+/g, " ").trim()}|${waNumber(r.phone) || r.phone}`;
+async function saveReceiver(clientId: string, r: ShipmentReceiver) {
+  const list = ((await kv.get(receiversKey(clientId))) as ShipmentReceiver[] | undefined) ?? [];
+  const next = [r, ...list.filter((x) => receiverId(x) !== receiverId(r))].slice(0, 30);
+  await kv.set(receiversKey(clientId), next);
+}
+
+// Saved receivers first, then anyone the customer has shipped to before (from shipments staff registered).
+app.get(`${P}/client/receivers`, async (c) => {
+  try {
+    const id = c.get("clientEmail") as string;
+    const saved = ((await kv.get(receiversKey(id))) as ShipmentReceiver[] | undefined) ?? [];
+    const seen = new Set(saved.map(receiverId));
+    const past: ShipmentReceiver[] = [];
+    for (const s of await clientShipments(id)) {
+      if (s.receiver?.name && !seen.has(receiverId(s.receiver))) { seen.add(receiverId(s.receiver)); past.push(s.receiver); }
+    }
+    return c.json({ saved, past: past.slice(0, 20) });
+  } catch (e) {
+    console.log("GET /client/receivers failed:", e);
+    return c.json({ error: "Could not load saved receivers" }, 500);
+  }
+});
+
+app.post(`${P}/client/receivers`, async (c) => {
+  try {
+    const id = c.get("clientEmail") as string;
+    const b = await c.req.json().catch(() => ({}));
+    const r = sanitizeReceiver(b);
+    if (!r?.name || !r.phone) return c.json({ error: "Please enter the receiver's name and phone number." }, 400);
+    await saveReceiver(id, r);
+    return c.json({ saved: await kv.get(receiversKey(id)) });
+  } catch (e) {
+    console.log("POST /client/receivers failed:", e);
+    return c.json({ error: "Could not save the receiver" }, 500);
+  }
+});
+
+app.post(`${P}/client/receivers/remove`, async (c) => {
+  try {
+    const id = c.get("clientEmail") as string;
+    const b = await c.req.json().catch(() => ({}));
+    const r = sanitizeReceiver(b);
+    const list = ((await kv.get(receiversKey(id))) as ShipmentReceiver[] | undefined) ?? [];
+    const next = r ? list.filter((x) => receiverId(x) !== receiverId(r)) : list;
+    await kv.set(receiversKey(id), next);
+    return c.json({ saved: next });
+  } catch (e) {
+    console.log("POST /client/receivers/remove failed:", e);
+    return c.json({ error: "Could not remove the receiver" }, 500);
+  }
+});
+
 app.get(`${P}/client/overview`, async (c) => {
   try {
     const email = c.get("clientEmail") as string;
@@ -1970,6 +2025,12 @@ app.post(`${P}/client/book`, async (c) => {
     }
     if (!details.destination || !details.cargo) return c.json({ error: "Please fill in the destination and cargo description." }, 400);
     details.notes = ["BOOKING from a registered customer.", details.notes].filter(Boolean).join("\n");
+    // Receiver picked or typed in the booking form; saved to the customer's address book when asked.
+    const receiver = sanitizeReceiver(b.receiverInfo);
+    if (receiver) {
+      details.receiver = [receiver.name, receiver.phone, receiver.email, receiver.address].filter(Boolean).join(" · ");
+      if (b.saveReceiver === true) await saveReceiver(id, receiver);
+    }
 
     const createdAt = new Date().toISOString();
     const eid = `${createdAt.replace(/[-:.TZ]/g, "")}-${b64url(crypto.getRandomValues(new Uint8Array(4)))}`;

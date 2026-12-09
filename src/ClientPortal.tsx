@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { PodViewer, podDate } from "./ProofOfDelivery";
+import { downloadReceiptPdf } from "./receiptPdf";
 import { useSiteContact, telHref } from "./siteContact";
 import { waNumber, whatsAppLink } from "./whatsapp";
 import {
@@ -15,6 +16,10 @@ import {
   requestPasswordReset,
   resetPasswordWithCode,
   registerClient,
+  loadReceivers,
+  addReceiver,
+  removeReceiver,
+  ShipmentReceiver,
   setClientPassword,
   ApiError,
   loadClientOverview,
@@ -116,6 +121,25 @@ function PasswordInput({ id, value, onChange, autoComplete }: { id: string; valu
       <input id={id} required type={show ? "text" : "password"} autoComplete={autoComplete} value={value} onChange={(e) => onChange(e.target.value)} className={`${input} pr-16`} />
       <button type="button" onClick={() => setShow(!show)} className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-[#4a5568] px-2 py-1 hover:text-[#0B1929]">{show ? "Hide" : "Show"}</button>
     </div>
+  );
+}
+
+/** "Download PDF" for a paid shipment's receipt. */
+function ReceiptPdfButton({ s, className }: { s: Shipment; className: string }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  return (
+    <>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={async () => { setBusy(true); setErr(""); try { await downloadReceiptPdf(s); } catch (e) { setErr(e instanceof Error ? e.message : "Could not create the PDF."); } finally { setBusy(false); } }}
+        className={className}
+      >
+        {busy ? "Preparing…" : "⬇ Receipt PDF"}
+      </button>
+      {err && <span className="text-red-600 text-xs ml-2">{err}</span>}
+    </>
   );
 }
 
@@ -517,6 +541,7 @@ function ShipmentDetail({ s, onPay, onInvoice }: { s: Shipment; onPay: () => voi
               {isPaid(s) ? "View Receipt" : "View Invoice"}
             </button>
           )}
+          {isPaid(s) && <ReceiptPdfButton s={s} className="text-xs px-3 py-2 btn-gold disabled:opacity-60" />}
           {hasPrice(s) && !isPaid(s) && <button onClick={onPay} className="text-xs px-4 py-2 btn-gold">Pay Now</button>}
         </div>
       </div>
@@ -619,9 +644,10 @@ export default function ClientPortal({
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-0 overflow-x-auto border-b border-[#d4cbbf] mb-6 bg-white">
+      {/* Phones: a 3 × 2 grid so every tab is visible. Larger screens: one row. */}
+      <div className="grid grid-cols-3 md:flex gap-0 border-b border-[#d4cbbf] mb-6 bg-white">
         {tabs.map((t) => (
-          <button key={t.id} onClick={() => setTab(t.id)} className={`px-4 py-3 text-sm whitespace-nowrap border-b-2 ${tab === t.id ? "border-[#C9A84C] text-[#0B1929] font-medium" : "border-transparent text-[#4a5568] hover:text-[#0B1929]"}`}>
+          <button key={t.id} onClick={() => setTab(t.id)} className={`px-2 md:px-4 py-3 text-xs md:text-sm md:whitespace-nowrap leading-tight border-b-2 ${tab === t.id ? "border-[#C9A84C] text-[#0B1929] font-medium bg-[#C9A84C]/10 md:bg-transparent" : "border-transparent text-[#4a5568] hover:text-[#0B1929]"}`}>
             {t.label}
           </button>
         ))}
@@ -718,7 +744,8 @@ export default function ClientPortal({
                       {isPaid(s) && <div className="text-[11px] text-[#4a5568] mt-1">{fmtDate(s.payment!.paidAt)}{s.payment!.method === "paystack" && s.payment!.channel ? ` · ${s.payment!.channel.replace(/_/g, " ")}` : ""}</div>}
                     </td>
                     <td className="py-3 text-right whitespace-nowrap">
-                      <button onClick={() => invoice(s)} className="text-xs px-3 py-1.5 border border-[#0B1929] text-[#0B1929] mr-2">{isPaid(s) ? "Receipt" : "Invoice"}</button>
+                      <button onClick={() => invoice(s)} className="text-xs px-3 py-1.5 border border-[#0B1929] text-[#0B1929] mr-2">{isPaid(s) ? "View receipt" : "Invoice"}</button>
+                      {isPaid(s) && <ReceiptPdfButton s={s} className="text-xs px-3 py-1.5 btn-gold disabled:opacity-60" />}
                       {!isPaid(s) && <button onClick={() => pay(s)} className="text-xs px-3 py-1.5 btn-gold">Pay</button>}
                     </td>
                   </tr>
@@ -760,6 +787,7 @@ export default function ClientPortal({
       {tab === "profile" && (
         <div className="space-y-6">
           <ProfileForm data={data} onSaved={refresh} />
+          <SavedReceivers />
           {data.signedInWith === "phone" && <PasswordForm hasPassword={!!data.hasPassword} onSaved={refresh} />}
         </div>
       )}
@@ -785,6 +813,68 @@ export default function ClientPortal({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+/** The customer's address book: receivers they can pick when booking. */
+function SavedReceivers() {
+  const [saved, setSaved] = useState<ShipmentReceiver[] | null>(null);
+  const [past, setPast] = useState<ShipmentReceiver[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [r, setR] = useState<ShipmentReceiver>({ name: "", phone: "", email: "", address: "" });
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { loadReceivers().then((x) => { setSaved(x.saved); setPast(x.past); }).catch(() => setSaved([])); }, []);
+  const run = async (fn: () => Promise<ShipmentReceiver[]>) => {
+    setBusy(true); setErr("");
+    try { setSaved(await fn()); return true; }
+    catch (e) { setErr(e instanceof Error ? e.message : "Something went wrong."); return false; }
+    finally { setBusy(false); }
+  };
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (await run(() => addReceiver(r))) { setAdding(false); setR({ name: "", phone: "", email: "", address: "" }); }
+  };
+  const row = (x: ShipmentReceiver, action: React.ReactNode) => (
+    <div key={`${x.name}|${x.phone}`} className="flex items-start justify-between gap-3 border-b border-[#d4cbbf]/50 py-3">
+      <div className="text-sm min-w-0">
+        <div className="text-[#0B1929] font-medium">{x.name}</div>
+        <div className="text-xs text-[#4a5568] break-words">{[x.phone, x.email, x.address].filter(Boolean).join(" · ")}</div>
+      </div>
+      {action}
+    </div>
+  );
+  const isSaved = (x: ShipmentReceiver) => !!saved?.some((y) => y.name === x.name && y.phone === x.phone);
+  return (
+    <div className="bg-white border border-[#d4cbbf] p-6">
+      <div className="flex items-center justify-between gap-3 mb-1">
+        <h2 className="serif text-xl text-[#0B1929]">Saved Receivers</h2>
+        {!adding && <button type="button" onClick={() => setAdding(true)} className="text-xs px-3 py-1.5 border border-[#0B1929] text-[#0B1929]">+ Add receiver</button>}
+      </div>
+      <p className="text-xs text-[#4a5568] mb-3">People you ship to. Pick one when you book a shipment instead of typing their details again.</p>
+      {adding && (
+        <form onSubmit={add} className="grid sm:grid-cols-2 gap-3 bg-[#F5F0E8] border border-[#d4cbbf] p-4 mb-3">
+          <div><label className={label} htmlFor="rv-name">Full name *</label><input id="rv-name" required value={r.name} onChange={(e) => setR({ ...r, name: e.target.value })} className={input} /></div>
+          <div><label className={label} htmlFor="rv-phone">Phone *</label><input id="rv-phone" required type="tel" value={r.phone} onChange={(e) => setR({ ...r, phone: e.target.value })} className={input} placeholder="+44 ..." /></div>
+          <div><label className={label} htmlFor="rv-email">Email</label><input id="rv-email" type="email" value={r.email} onChange={(e) => setR({ ...r, email: e.target.value })} className={input} /></div>
+          <div><label className={label} htmlFor="rv-addr">Delivery address</label><input id="rv-addr" value={r.address} onChange={(e) => setR({ ...r, address: e.target.value })} className={input} placeholder="Street, city, postcode" /></div>
+          <div className="sm:col-span-2 flex gap-2">
+            <button type="submit" disabled={busy} className="btn-gold px-5 py-2 text-sm rounded-sm disabled:opacity-60">{busy ? "Saving…" : "Save Receiver"}</button>
+            <button type="button" onClick={() => { setAdding(false); setErr(""); }} className="px-4 py-2 border border-[#d4cbbf] text-sm text-[#4a5568]">Cancel</button>
+          </div>
+        </form>
+      )}
+      {saved === null ? <p className="text-sm text-[#4a5568]">Loading…</p>
+        : saved.length === 0 && !adding ? <p className="text-sm text-[#4a5568] py-2">No saved receivers yet. They're added when you tick "Save this receiver" while booking, or with the button above.</p>
+        : saved.map((x) => row(x, <button type="button" disabled={busy} onClick={() => run(() => removeReceiver(x))} className="text-xs text-red-600 hover:underline flex-shrink-0">Remove</button>))}
+      {past.filter((x) => !isSaved(x)).length > 0 && (
+        <>
+          <div className="text-[#C9A84C] text-xs tracking-widest uppercase mt-5 mb-1">From your past shipments</div>
+          {past.filter((x) => !isSaved(x)).map((x) => row(x, <button type="button" disabled={busy} onClick={() => run(() => addReceiver({ ...x, email: x.email || "" }))} className="text-xs px-3 py-1 border border-[#C9A84C] text-[#9a7b2e] flex-shrink-0">Save</button>))}
+        </>
+      )}
+      {err && <p className="text-red-600 text-sm mt-2">{err}</p>}
     </div>
   );
 }

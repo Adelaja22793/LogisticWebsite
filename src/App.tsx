@@ -9,7 +9,7 @@ import BankTransferBox from "./BankTransferBox";
 import { useInvoiceExtras, useVatPercent, vatLabel, describeExtra, DEFAULT_VAT } from "./invoiceExtras";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
 import { findRateFor } from "./routeFormat";
-import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession, bookShipment } from "./adminStore";
+import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession, bookShipment, loadReceivers, ShipmentReceiver } from "./adminStore";
 
 function naira(n: number): string {
   return "₦" + n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -899,6 +899,17 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
     receiveBy: "" as "" | "door" | "pickup",
   });
   const [packages, setPackages] = useState<PackageRow[]>([newPackage(1)]);
+  // Receiver: pick from the customer's saved receivers, or type a new one (and optionally save it).
+  const [receiver, setReceiver] = useState<ShipmentReceiver>({ name: "", phone: "", email: "", address: "" });
+  const [known, setKnown] = useState<ShipmentReceiver[]>([]);
+  const [saveRcv, setSaveRcv] = useState(true);
+  const [pickedRcv, setPickedRcv] = useState("");
+  useEffect(() => {
+    if (!signedIn) return;
+    loadReceivers().then((r) => setKnown([...r.saved, ...r.past])).catch(() => {});
+  }, [signedIn]);
+  const setRcv = (patch: Partial<ShipmentReceiver>) => { setReceiver((r) => ({ ...r, ...patch })); setPickedRcv(""); };
+  const rcvKey = (r: ShipmentReceiver) => `${r.name}|${r.phone}`;
 
   const updatePkg = (id: number, patch: Partial<PackageRow>) =>
     setPackages((list) => list.map((p) => (p.id === id ? { ...p, ...patch } : p)));
@@ -967,6 +978,7 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
         cargo: form.cargo,
         notes: extraNote.trim(),
         receiveBy: form.receiveBy === "door" ? "Doorstep delivery" : form.receiveBy === "pickup" ? "Office pick-up" : "",
+        ...(receiver.name.trim() && { receiverInfo: receiver, saveReceiver: !pickedRcv && saveRcv }),
         packageList: pkgCalc.map((p) => ({ label: p.label.trim(), weight: p.weightNum, quantity: p.qty, dimensions: { l: p.l, w: p.w, h: p.h } })),
       });
       setBooked(who);
@@ -1122,6 +1134,49 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
             </div>
           </div>
         </div>
+
+        {/* Receiver (booking needs a signed-in customer) */}
+        {signedIn && <div>
+          <div className={section}>Receiver at the destination</div>
+          {known.length > 0 && (
+            <div className="mb-3">
+              <label className={label}>Choose a saved receiver</label>
+              <select
+                value={pickedRcv}
+                onChange={(e) => {
+                  const r = known.find((k) => rcvKey(k) === e.target.value);
+                  setPickedRcv(e.target.value);
+                  setReceiver(r ? { name: r.name, phone: r.phone, email: r.email || "", address: r.address } : { name: "", phone: "", email: "", address: "" });
+                }}
+                className={`${input} bg-white`}
+                aria-label="Choose a saved receiver"
+              >
+                <option value="">+ New receiver</option>
+                {known.map((r) => <option key={rcvKey(r)} value={rcvKey(r)}>{r.name}{r.phone ? ` · ${r.phone}` : ""}{r.address ? ` · ${r.address.slice(0, 40)}` : ""}</option>)}
+              </select>
+            </div>
+          )}
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div>
+              <label className={label}>Receiver's full name</label>
+              <input value={receiver.name} onChange={(e) => setRcv({ name: e.target.value })} className={input} placeholder="Who will receive the cargo" />
+            </div>
+            <div>
+              <label className={label}>Receiver's phone</label>
+              <input type="tel" value={receiver.phone} onChange={(e) => setRcv({ phone: e.target.value })} className={input} placeholder="+44 ..." />
+            </div>
+            <div className="sm:col-span-2">
+              <label className={label}>Delivery address</label>
+              <input value={receiver.address} onChange={(e) => setRcv({ address: e.target.value })} className={input} placeholder="House number, street, city, postcode / ZIP" />
+            </div>
+          </div>
+          {signedIn && !pickedRcv && receiver.name.trim() && (
+            <label className="flex items-center gap-2 text-sm mt-3 cursor-pointer">
+              <input type="checkbox" className="w-4 h-4 accent-[#C9A84C]" checked={saveRcv} onChange={(e) => setSaveRcv(e.target.checked)} />
+              Save this receiver for next time
+            </label>
+          )}
+        </div>}
 
         {/* Live estimate */}
         <div className="bg-[#0B1929] p-5">
@@ -1992,13 +2047,13 @@ function App() {
       )}
       <Footer onNav={setPage} onAdmin={() => setAdminMode(true)} />
 
-      {/* Floating track button */}
-      <button
+      {/* Floating track button (not on the customer dashboard, which lists their shipments) */}
+      {page !== "portal" && <button
         onClick={() => setModal("track")}
         className="fixed bottom-6 right-24 z-40 bg-[#C9A84C] text-[#0B1929] px-4 py-3 text-xs font-bold tracking-wide uppercase shadow-xl hover:bg-[#E4C97A] transition-colors flex items-center gap-2"
       >
         <span>📦</span> Track
-      </button>
+      </button>}
 
       {CHAT_ENABLED && <ChatWidget onEnquiry={() => setModal("enquiry")} />}
 

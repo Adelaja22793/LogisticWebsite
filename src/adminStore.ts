@@ -709,6 +709,17 @@ export async function loginClientByPassword(phone: string, password: string): Pr
   return s;
 }
 
+/** Signed-in customers: their saved receivers, plus people they've shipped to before. */
+export async function loadReceivers(): Promise<{ saved: ShipmentReceiver[]; past: ShipmentReceiver[] }> {
+  return request("/client/receivers", {}, false, true);
+}
+export async function addReceiver(r: ShipmentReceiver): Promise<ShipmentReceiver[]> {
+  return (await request<{ saved: ShipmentReceiver[] }>("/client/receivers", { method: "POST", body: JSON.stringify(r) }, false, true)).saved;
+}
+export async function removeReceiver(r: ShipmentReceiver): Promise<ShipmentReceiver[]> {
+  return (await request<{ saved: ShipmentReceiver[] }>("/client/receivers/remove", { method: "POST", body: JSON.stringify(r) }, false, true)).saved;
+}
+
 /** Signed-in customers only: send a booking from the Price Estimate. */
 export async function bookShipment(data: Record<string, unknown>): Promise<{ name: string; phone: string; email: string }> {
   return request("/client/book", { method: "POST", body: JSON.stringify(data) }, false, true);
