@@ -18,7 +18,11 @@ export type Shipment = {
   clientPhone: string;
   origin: string;
   destination: string;
-  service: "Air Freight" | "Sea Freight";
+  service: ServiceType;
+  /** Price category the customer was charged at (missing = individual). */
+  customerType?: CustomerType;
+  /** For Express Courier: the carrier, e.g. DHL. */
+  courier?: string;
   weight: number;
   quantity: number;
   dimensions: { l: number; w: number; h: number };
@@ -55,6 +59,18 @@ export type Shipment = {
   /** Packaging, insurance and other service charges (₦, before VAT), included in estimatedPrice. */
   charges?: ShipmentCharge[];
 };
+
+export type ServiceType = "Air Freight" | "Sea Freight" | "Express Courier";
+export const SERVICE_TYPES: ServiceType[] = ["Air Freight", "Sea Freight", "Express Courier"];
+export const COURIERS = ["DHL", "FedEx", "UPS", "Aramex", "Other"];
+
+export type CustomerType = "individual" | "corporate" | "agent";
+export const CUSTOMER_TYPES: { id: CustomerType; label: string }[] = [
+  { id: "individual", label: "Individual" },
+  { id: "corporate", label: "Corporate" },
+  { id: "agent", label: "Agent" },
+];
+export const customerTypeLabel = (t?: CustomerType) => CUSTOMER_TYPES.find((x) => x.id === (t || "individual"))!.label;
 
 export type ShipmentReceiver = { name: string; phone: string; email?: string; address: string };
 export type ShipmentCharge = { label: string; amount: number };
@@ -149,7 +165,7 @@ export function getPackages(s: Pick<Shipment, "packages" | "weight" | "quantity"
 
 /** Totals across packages. Air divisor 5000, sea 1000; chargeable = max(total actual, total volumetric). */
 export function packageTotals(packages: ShipmentPackage[], service: string) {
-  const divisor = service === "Air Freight" ? 5000 : 1000;
+  const divisor = service === "Sea Freight" ? 1000 : 5000;
   let pieces = 0, actualKg = 0, volKg = 0;
   for (const p of packages) {
     const q = Math.max(1, p.quantity || 1);
@@ -188,6 +204,17 @@ export type TrackedShipment = Pick<
   "ref" | "origin" | "destination" | "service" | "status" | "location" | "eta" | "steps"
 > & { delivery?: Pick<ShipmentDelivery, "receivedBy" | "deliveredAt">; receiveBy?: ReceiveBy };
 
+export type TierPrices = { air?: number; sea?: number; express?: number };
+const serviceKey = (service: string): keyof TierPrices => (service === "Sea Freight" ? "sea" : service === "Express Courier" ? "express" : "air");
+
+/** Price per kg for a route, service and customer category. Corporate and Agent fall back to the Individual price. */
+export function ratePerKg(r: ShippingRate | undefined, service: string, type: CustomerType = "individual"): number {
+  if (!r) return 0;
+  const k = serviceKey(service);
+  const own = type !== "individual" ? r.tiers?.[type]?.[k] : undefined;
+  return own && own > 0 ? own : (r[k] ?? 0);
+}
+
 export type NewShipmentInput = Omit<Shipment, "ref" | "createdAt" | "steps" | "status">;
 
 export type ShippingRate = {
@@ -198,6 +225,10 @@ export type ShippingRate = {
   minKg: number;
   /** Extra ₦ per chargeable kg for doorstep delivery (0 or missing = free). */
   door?: number;
+  /** Individual price per kg for express courier (DHL and others). 0 or missing = not offered. */
+  express?: number;
+  /** Corporate and Agent prices per kg. A missing price means the same as Individual. Staff only. */
+  tiers?: Partial<Record<"corporate" | "agent", TierPrices>>;
 };
 
 // ─── HTTP plumbing ────────────────────────────────────────────────────────────
@@ -306,6 +337,11 @@ export function isLoggedIn(): boolean {
 }
 
 // ─── Public ───────────────────────────────────────────────────────────────────
+
+/** Staff only: every price list, including Corporate and Agent. */
+export async function loadAdminRates(): Promise<ShippingRate[]> {
+  return (await request<{ rates: ShippingRate[] }>("/admin/rates", {}, true)).rates;
+}
 
 export async function loadRates(): Promise<ShippingRate[]> {
   return (await request<{ rates: ShippingRate[] }>("/rates")).rates;

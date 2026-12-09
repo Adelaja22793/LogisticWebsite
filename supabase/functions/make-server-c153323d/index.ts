@@ -124,7 +124,11 @@ type Shipment = {
   clientPhone: string;
   origin: string;
   destination: string;
-  service: "Air Freight" | "Sea Freight";
+  service: "Air Freight" | "Sea Freight" | "Express Courier";
+  /** Price category the customer was charged at (missing = individual). */
+  customerType?: CustomerType;
+  /** For Express Courier: the carrier, e.g. DHL. */
+  courier?: string;
   weight: number;
   quantity: number;
   dimensions: { l: number; w: number; h: number };
@@ -432,7 +436,23 @@ type Enquiry = {
 const enquiryKey = (id: string) => `enquiry:${id}`;
 
 // door: extra ₦ per chargeable kg for doorstep delivery at the destination (0 = no charge).
-type ShippingRate = { id: string; route: string; air: number; sea: number; minKg: number; door?: number };
+type CustomerType = "individual" | "corporate" | "agent";
+const asCustomerType = (v: unknown): CustomerType | undefined => (v === "corporate" || v === "agent" || v === "individual" ? v : undefined);
+type TierPrices = { air?: number; sea?: number; express?: number };
+/** air / sea / express are the Individual prices; tiers hold Corporate and Agent prices (missing = same as Individual). */
+type ShippingRate = {
+  id: string; route: string; air: number; sea: number; minKg: number; door?: number;
+  express?: number;
+  tiers?: { corporate?: TierPrices; agent?: TierPrices };
+};
+function sanitizeTier(v: any): TierPrices | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const t: TierPrices = {};
+  for (const k of ["air", "sea", "express"] as const) if (num(v[k]) > 0) t[k] = num(v[k]);
+  return Object.keys(t).length ? t : undefined;
+}
+/** Rates for the public website: Individual prices only. */
+const publicRate = ({ tiers: _t, ...r }: ShippingRate) => r;
 
 const DEFAULT_RATES: ShippingRate[] = [
   { id: "uk", route: "Nigeria → UK", air: 14000, sea: 3500, minKg: 5 },
@@ -681,7 +701,7 @@ app.get(`${P}/invoice-extras`, async (c) => {
 
 app.get(`${P}/rates`, async (c) => {
   try {
-    return c.json({ rates: await getRates() });
+    return c.json({ rates: (await getRates()).map(publicRate) });
   } catch (e) {
     console.log("GET /rates failed:", e);
     return c.json({ error: "Could not load rates" }, 500);
@@ -2252,7 +2272,9 @@ app.post(`${P}/admin/shipments`, async (c) => {
       clientPhone: str(b.clientPhone, 50),
       origin,
       destination: str(b.destination, 200),
-      service: b.service === "Sea Freight" ? "Sea Freight" : "Air Freight",
+      service: b.service === "Sea Freight" ? "Sea Freight" : b.service === "Express Courier" ? "Express Courier" : "Air Freight",
+      ...(asCustomerType(b.customerType) && asCustomerType(b.customerType) !== "individual" && { customerType: asCustomerType(b.customerType) }),
+      ...(b.service === "Express Courier" && str(b.courier, 40) && { courier: str(b.courier, 40) }),
       weight: first ? first.weight : num(b.weight),
       quantity: first ? first.quantity : Math.max(1, Math.round(num(b.quantity)) || 1),
       dimensions: first ? first.dimensions : { l: num(b.dimensions?.l), w: num(b.dimensions?.w), h: num(b.dimensions?.h) },
@@ -2532,6 +2554,16 @@ app.put(`${P}/admin/invoice-extras`, async (c) => {
   }
 });
 
+// Full rates for staff, including Corporate and Agent prices (the public /rates leaves those out).
+app.get(`${P}/admin/rates`, async (c) => {
+  try {
+    return c.json({ rates: await getRates() });
+  } catch (e) {
+    console.log("GET /admin/rates failed:", e);
+    return c.json({ error: "Could not load rates" }, 500);
+  }
+});
+
 app.get(`${P}/admin/fees`, async (c) => {
   try {
     return c.json({ fees: await getFees() });
@@ -2580,6 +2612,13 @@ app.put(`${P}/admin/rates`, async (c) => {
       sea: num(r?.sea),
       minKg: num(r?.minKg),
       door: num(r?.door),
+      ...(num(r?.express) > 0 && { express: num(r?.express) }),
+      ...((sanitizeTier(r?.tiers?.corporate) || sanitizeTier(r?.tiers?.agent)) && {
+        tiers: {
+          ...(sanitizeTier(r?.tiers?.corporate) && { corporate: sanitizeTier(r?.tiers?.corporate) }),
+          ...(sanitizeTier(r?.tiers?.agent) && { agent: sanitizeTier(r?.tiers?.agent) }),
+        },
+      }),
     }));
     const before: ShippingRate[] = await getRates();
     await kv.set(RATES_KEY, rates);
@@ -2592,6 +2631,14 @@ app.put(`${P}/admin/rates`, async (c) => {
         rateChanges.push(`${r.route}: air ${fmtNaira(o.air)} → ${fmtNaira(r.air)}, sea ${fmtNaira(o.sea)} → ${fmtNaira(r.sea)}, min ${o.minKg} → ${r.minKg} kg`);
       }
       if (o && (o.door || 0) !== (r.door || 0)) rateChanges.push(`${r.route}: doorstep ${fmtNaira(o.door || 0)}/kg → ${fmtNaira(r.door || 0)}/kg`);
+      if (o && (o.express || 0) !== (r.express || 0)) rateChanges.push(`${r.route}: express ${fmtNaira(o?.express || 0)}/kg → ${fmtNaira(r.express || 0)}/kg`);
+      for (const t of ["corporate", "agent"] as const) {
+        const a = JSON.stringify(o?.tiers?.[t] ?? {}), z = JSON.stringify(r.tiers?.[t] ?? {});
+        if (a !== z && (o || z !== "{}")) {
+          const f = (x?: TierPrices) => (["air", "sea", "express"] as const).map((k) => `${k} ${x?.[k] ? fmtNaira(x[k]!) : "same as individual"}`).join(", ");
+          rateChanges.push(`${r.route} (${t}): ${f(o?.tiers?.[t])} → ${f(r.tiers?.[t])}`);
+        }
+      }
       prev.delete(r.id);
     }
     for (const o of prev.values()) rateChanges.push(`Removed ${o.route}`);

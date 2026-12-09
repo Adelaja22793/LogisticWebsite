@@ -752,6 +752,7 @@ function ContactSection({ onModal }: { onModal: (m: Modal) => void }) {
                     <option>International Air Freight</option>
                     <option>International Sea Freight</option>
                     <option>Importation</option>
+                    <option>Express Courier (DHL &amp; others)</option>
                     <option>Cargo Packaging</option>
                     <option>Cargo Warehousing</option>
                     <option>Doorstep Delivery</option>

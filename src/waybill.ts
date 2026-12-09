@@ -79,7 +79,7 @@ export function buildWaybillHtml(s: Shipment, receiver: Receiver, preparedBy: st
   const pk = getPackages(s);
   const t = packageTotals(pk, s.service);
   const paid = s.payment?.status === "paid";
-  const kind = s.service === "Sea Freight" ? "Sea Waybill" : "Air Waybill";
+  const kind = s.service === "Sea Freight" ? "Sea Waybill" : s.service === "Express Courier" ? "Express Waybill" : "Air Waybill";
   const box = (title: string, body: string) => `<section class="box"><h3>${esc(title)}</h3>${body}</section>`;
   const line = (label: string, value: string) =>
     `<div class="ln"><span>${esc(label)}</span><b>${value ? esc(value) : '<i class="blank"></i>'}</b></div>`;
@@ -140,7 +140,7 @@ ${box("Receiver", line("Name", receiver.name) + line("Phone", receiver.phone) + 
 </div>
 
 <div class="grid mt">
-${box("Shipment", line("Service", s.service) + line("Delivery option", s.receiveBy === "door" ? "Doorstep delivery" : s.receiveBy === "pickup" ? "Office pick-up" : "") + line("Extra services", (s.addOns ?? []).map((a) => (a === "packaging" ? "Packaging" : "Warehousing")).join(", ") || "None") + line("Booked", day(s.createdAt)) + line("Estimated arrival", s.eta) + line("Status", s.status))}
+${box("Shipment", line("Service", s.service === "Express Courier" && s.courier ? `Express Courier (${s.courier})` : s.service) + line("Delivery option", s.receiveBy === "door" ? "Doorstep delivery" : s.receiveBy === "pickup" ? "Office pick-up" : "") + line("Extra services", (s.addOns ?? []).map((a) => (a === "packaging" ? "Packaging" : "Warehousing")).join(", ") || "None") + line("Booked", day(s.createdAt)) + line("Estimated arrival", s.eta) + line("Status", s.status))}
 ${box("Weight", line("Pieces", String(t.pieces)) + line("Actual weight", kg(t.actualKg)) + line("Volumetric", kg(t.volKg)) + line("Chargeable", kg(t.chargeableKg)))}
 </div>
 
@@ -187,7 +187,7 @@ function labelPages(s: Shipment, receiver: Receiver): string {
   const short = (v: string) => esc(v || "—");
 
   const label = (p: { label: string; weight: number }, i: number) => `<div class="label">
-  <div class="top"><div class="co">HAMSY-G GLOBAL LOGISTICS</div><div class="svc">${s.service === "Sea Freight" ? "SEA" : "AIR"}</div></div>
+  <div class="top"><div class="co">HAMSY-G GLOBAL LOGISTICS</div><div class="svc">${s.service === "Sea Freight" ? "SEA" : s.service === "Express Courier" ? esc((s.courier || "EXPRESS").toUpperCase()) : "AIR"}</div></div>
   ${s.receiveBy ? `<div class="recv">${s.receiveBy === "door" ? "DOORSTEP DELIVERY" : "OFFICE PICK-UP"}</div>` : ""}
   <div class="row two">
     <div><div class="h">From</div><div class="b">${short(s.clientName)}</div><div>${short(s.origin)}</div><div>${short(s.clientPhone)}</div></div>

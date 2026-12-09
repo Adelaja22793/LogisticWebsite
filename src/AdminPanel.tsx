@@ -30,7 +30,14 @@ import {
   invoiceTotals,
   Shipment,
   ShipmentStep,
-  loadRates,
+  loadAdminRates,
+  ratePerKg,
+  SERVICE_TYPES,
+  COURIERS,
+  CUSTOMER_TYPES,
+  customerTypeLabel,
+  type CustomerType,
+  type TierPrices,
   saveRates,
   loadFees,
   DEFAULT_FEES,
@@ -105,13 +112,14 @@ function fmt(n: number) {
 
 function calcPrice(
   packages: ShipmentPackage[],
-  service: "Air Freight" | "Sea Freight",
+  service: Shipment["service"],
   rateRow: ShippingRate | undefined,
   vatPercent: number,
   door = false,
-  extraCharges = 0
+  extraCharges = 0,
+  customerType: CustomerType = "individual"
 ) {
-  const perKg = rateRow ? (service === "Air Freight" ? rateRow.air : rateRow.sea) : 0;
+  const perKg = ratePerKg(rateRow, service, customerType);
   const t = packageTotals(packages, service);
   const freight = t.chargeableKg * perKg;
   const doorPerKg = door ? rateRow?.door || 0 : 0;
@@ -317,7 +325,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
   const [submitErr, setSubmitErr] = useState("");
 
   useEffect(() => {
-    loadRates()
+    loadAdminRates()
       .then((r) => {
         setRates(r);
         setForm((f) => (f.rateId ? f : { ...f, rateId: rateForCountry(r, f.destinationCountry)?.id ?? r[0]?.id ?? "" }));
@@ -333,6 +341,8 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
     destinationCountry: "GB", destinationCity: "",
     origin: "Lagos, Nigeria", destination: "",
     service: "Air Freight" as Shipment["service"],
+    customerType: "individual" as CustomerType,
+    courier: "DHL",
     cargoDesc: "",
     etaRaw: "",   // YYYY-MM-DD for the input
     eta: "",      // formatted display string
@@ -376,7 +386,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
     ...fees.services.filter((x) => form.services.includes(x.id)).map((x) => ({ label: x.label, amount: x.amount })),
   ].filter((c) => c.amount > 0);
   const extraTotal = charges.reduce((n, c) => n + c.amount, 0);
-  const pricing = calcPrice(packages, form.service, selectedRate, vatNow, form.receiveBy === "door", extraTotal);
+  const pricing = calcPrice(packages, form.service, selectedRate, vatNow, form.receiveBy === "door", extraTotal, form.customerType);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -390,6 +400,8 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
       origin: `${form.originCity}, ${countryName(form.originCountry)}`,
       destination: `${form.destinationCity}, ${countryName(form.destinationCountry)}`,
       service: form.service,
+      ...(form.customerType !== "individual" && { customerType: form.customerType }),
+      ...(form.service === "Express Courier" && { courier: form.courier }),
       weight: packages[0].weight,
       quantity: packages[0].quantity,
       dimensions: packages[0].dimensions,
@@ -461,6 +473,22 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
       )}
       {/* Client */}
       <div>
+        <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3">Customer Category</div>
+        <div className="flex flex-wrap gap-2 mb-2" role="radiogroup" aria-label="Customer category">
+          {CUSTOMER_TYPES.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="radio"
+              aria-checked={form.customerType === t.id}
+              onClick={() => setForm({ ...form, customerType: t.id })}
+              className={`px-4 py-2 text-sm border rounded-sm transition-colors ${form.customerType === t.id ? "bg-[#0B1929] text-white border-[#0B1929]" : "bg-white text-[#0B1929] border-[#d4cbbf] hover:border-[#C9A84C]"}`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <p className="text-xs text-[#4a5568] mb-6">The price per kg comes from this category's price list in Rates &amp; Add-ons.</p>
         <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3">Sender Details</div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
@@ -549,16 +577,23 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Service *</label>
             <select value={form.service} onChange={(e) => setForm({ ...form, service: e.target.value as Shipment["service"] })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white">
-              <option>Air Freight</option>
-              <option>Sea Freight</option>
+              {SERVICE_TYPES.map((t) => <option key={t} value={t}>{t === "Express Courier" ? "Express Courier (DHL & others)" : t}</option>)}
             </select>
+            {form.service === "Express Courier" && (
+              <div className="mt-2">
+                <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Courier</label>
+                <select value={form.courier} onChange={(e) => setForm({ ...form, courier: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" aria-label="Courier">
+                  {COURIERS.map((c) => <option key={c}>{c}</option>)}
+                </select>
+              </div>
+            )}
           </div>
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Rate / Route</label>
             <select value={form.rateId} onChange={(e) => setForm({ ...form, rateId: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white">
               {rates.map((r) => (
                 <option key={r.id} value={r.id}>
-                  {r.route} (₦{(form.service === "Air Freight" ? r.air : r.sea).toLocaleString()}/kg)
+                  {r.route} ({ratePerKg(r, form.service, form.customerType) ? `₦${ratePerKg(r, form.service, form.customerType).toLocaleString()}/kg` : "no price set"})
                 </option>
               ))}
               <option value="">Custom / Not Listed</option>
@@ -1138,6 +1173,7 @@ function StatusEditor({ shipment: opened, onSaved, onClose }: { shipment: Shipme
           <div className="bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-3 text-sm">
             <span className="text-[#4a5568]">Customer: </span>
             <strong className="text-[#0B1929]">{shipment.clientName}</strong>
+            <span className="ml-2 text-[10px] px-1.5 py-0.5 bg-[#F5F0E8] border border-[#d4cbbf] uppercase tracking-wide">{customerTypeLabel(shipment.customerType)}</span>
             <span className="text-[#4a5568] ml-3">{shipment.origin} → {shipment.destination}</span>
             <div className="text-xs text-[#4a5568] mt-1">
               {getPackages(shipment).map((p, i) => <div key={i} className="mono">{describePackage(p, i)}</div>)}
@@ -1746,11 +1782,11 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
     { id: "created", header: "Registered", defaultHidden: true, sort: (s) => s.createdAt, csv: (s) => s.createdAt.slice(0, 10),
       cell: (s) => <span className="mono text-xs text-[#4a5568] whitespace-nowrap">{new Date(s.createdAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span> },
     { id: "client", header: "Customer", sort: (s) => s.clientName.toLowerCase(), csv: (s) => s.clientName, search: (s) => `${s.clientName} ${s.clientPhone} ${s.clientEmail}`,
-      cell: (s) => <><div className="text-[#0B1929] font-medium whitespace-nowrap">{s.clientName}</div><div className="text-[#4a5568] text-xs whitespace-nowrap">{s.clientPhone}</div></> },
+      cell: (s) => <><div className="text-[#0B1929] font-medium whitespace-nowrap">{s.clientName}</div><div className="text-[#4a5568] text-xs whitespace-nowrap">{s.clientPhone}{s.customerType && s.customerType !== "individual" && <span className="ml-1.5 text-[10px] px-1 py-px bg-[#FDF8EC] border border-[#C9A84C]/50 text-[#0B1929] uppercase tracking-wide">{customerTypeLabel(s.customerType)}</span>}</div></> },
     { id: "route", header: "Route", sort: (s) => s.destination.toLowerCase(), csv: (s) => `${s.origin} → ${s.destination}`, search: (s) => `${s.origin} ${s.destination}`,
       cell: (s) => <div className="text-xs whitespace-nowrap"><div className="text-[#0B1929]">→ {s.destination}</div><div className="text-[#4a5568]">from {s.origin}</div></div> },
-    { id: "service", header: "Service", sort: (s) => s.service, csv: (s) => s.service, search: (s) => s.service,
-      cell: (s) => <div className="text-[#4a5568] text-xs">{s.service}<ServiceTags s={s} /></div> },
+    { id: "service", header: "Service", sort: (s) => s.service, csv: (s) => (s.courier ? `${s.service} (${s.courier})` : s.service), search: (s) => `${s.service} ${s.courier ?? ""} ${customerTypeLabel(s.customerType)}`,
+      cell: (s) => <div className="text-[#4a5568] text-xs">{s.service}{s.courier && <span className="block text-[#0B1929] font-medium">{s.courier}</span>}<ServiceTags s={s} /></div> },
     { id: "weight", header: "Weight / Qty", defaultHidden: true, sort: weightOf, csv: (s) => weightOf(s).toFixed(1),
       cell: (s) => {
         const pk = getPackages(s);
@@ -1883,15 +1919,15 @@ function RatesManager() {
   const [rates, setRates] = useState<ShippingRate[]>([]);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
+  const [tier, setTier] = useState<CustomerType>("individual");
   const [editing, setEditing] = useState<string | null>(null);
-  const [editVals, setEditVals] = useState<Partial<ShippingRate>>({});
+  const [editVals, setEditVals] = useState<Record<string, string>>({});
   const [adding, setAdding] = useState(false);
-  const [newRow, setNewRow] = useState({ route: "", air: "", sea: "", minKg: "5", door: "" });
-  const [saved, setSaved] = useState<string | null>(null);
+  const [newRow, setNewRow] = useState({ route: "", air: "", sea: "", express: "", minKg: "5", door: "" });
 
   const refresh = useCallback(() => {
     setLoading(true);
-    loadRates()
+    loadAdminRates()
       .then((r) => { setRates(r); setErr(""); })
       .catch((e) => setErr(e instanceof Error ? e.message : "Could not load rates."))
       .finally(() => setLoading(false));
@@ -1909,25 +1945,32 @@ function RatesManager() {
     }
   };
 
+  const numStr = (n?: number) => (n ? String(n) : "");
+  const isBase = tier === "individual";
+  const own = (r: ShippingRate): TierPrices => (isBase ? { air: r.air, sea: r.sea, express: r.express } : r.tiers?.[tier] ?? {});
+
   const startEdit = (r: ShippingRate) => {
+    const p = own(r);
     setEditing(r.id);
-    setEditVals({ route: r.route, air: r.air, sea: r.sea, minKg: r.minKg, door: r.door ?? 0 });
+    setEditVals({ route: r.route, air: numStr(p.air), sea: numStr(p.sea), express: numStr(p.express), minKg: String(r.minKg), door: numStr(r.door) });
   };
 
   const commitEdit = async (id: string) => {
-    if (!editVals.route) { setErr("Please choose the destination country."); return; }
-    const updated = {
-      route: String(editVals.route ?? ""),
-      air: parseFloat(String(editVals.air)) || 0,
-      sea: parseFloat(String(editVals.sea)) || 0,
-      minKg: parseFloat(String(editVals.minKg)) || 0,
-      door: parseFloat(String(editVals.door)) || 0,
-    };
-    const ok = await persist(rates.map((r) => (r.id === id ? { ...r, ...updated } : r)));
-    if (!ok) return;
-    setSaved(id);
-    setTimeout(() => setSaved(null), 1500);
-    setEditing(null);
+    const n = (k: string) => parseFloat(editVals[k]) || 0;
+    const updated = rates.map((r) => {
+      if (r.id !== id) return r;
+      if (isBase) {
+        if (!editVals.route) return r;
+        return { ...r, route: editVals.route, air: n("air"), sea: n("sea"), express: n("express"), minKg: n("minKg"), door: n("door") };
+      }
+      const t: TierPrices = {};
+      if (n("air") > 0) t.air = n("air");
+      if (n("sea") > 0) t.sea = n("sea");
+      if (n("express") > 0) t.express = n("express");
+      return { ...r, tiers: { ...r.tiers, [tier]: t } };
+    });
+    if (isBase && !editVals.route) { setErr("Please choose the destination country."); return; }
+    if (await persist(updated)) setEditing(null);
   };
 
   const handleAdd = async (e: React.FormEvent) => {
@@ -1940,32 +1983,80 @@ function RatesManager() {
         route: newRow.route,
         air: parseFloat(newRow.air) || 0,
         sea: parseFloat(newRow.sea) || 0,
+        express: parseFloat(newRow.express) || 0,
         minKg: parseFloat(newRow.minKg) || 5,
         door: parseFloat(newRow.door) || 0,
       },
     ]);
     if (!ok) return;
-    setNewRow({ route: "", air: "", sea: "", minKg: "5", door: "" });
+    setNewRow({ route: "", air: "", sea: "", express: "", minKg: "5", door: "" });
     setAdding(false);
   };
 
   const handleDelete = (id: string) => { persist(rates.filter((r) => r.id !== id)); };
+
+  const money = (n: number) => `₦${n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  /** A price cell: the category's own price, or the Individual price it falls back to. */
+  const cell = (r: ShippingRate, k: keyof TierPrices) => {
+    const mine = own(r)[k];
+    if (mine) return <span className="mono text-[#C9A84C] font-semibold">{money(mine)}</span>;
+    if (isBase) return <span className="text-xs text-[#4a5568]">{k === "express" ? "Not offered" : "—"}</span>;
+    const base = k === "air" ? r.air : k === "sea" ? r.sea : r.express || 0;
+    return base ? <span className="text-xs text-[#4a5568]">Same as Individual<br /><span className="mono">{money(base)}</span></span> : <span className="text-xs text-[#4a5568]">Not offered</span>;
+  };
+  const priceInput = (k: "air" | "sea" | "express", r: ShippingRate) => {
+    const base = k === "air" ? r.air : k === "sea" ? r.sea : r.express || 0;
+    return (
+      <input
+        type="number" step="0.01" min="0"
+        value={editVals[k] ?? ""}
+        onChange={(e) => setEditVals({ ...editVals, [k]: e.target.value })}
+        className="w-28 px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm mono"
+        placeholder={isBase ? (k === "express" ? "0 = none" : "0.00") : base ? `Same: ${base}` : "Not offered"}
+        aria-label={`${k} price per kg`}
+      />
+    );
+  };
+  const tierLabel = customerTypeLabel(tier);
+  const headers = ["Route", "Air Freight (₦/kg)", "Sea Freight (₦/kg)", "Express Courier (₦/kg)", ...(isBase ? ["Min. Weight (kg)", "Doorstep extra (₦/kg)"] : []), "Actions"];
 
   return (
     <div>
       <div className="flex items-center justify-between mb-6">
         <div>
           <h1 className="serif text-3xl text-[#0B1929]">Shipping Rates</h1>
-          <p className="text-[#4a5568] text-sm mt-1">Changes here update the rates shown on the public website immediately.</p>
+          <p className="text-[#4a5568] text-sm mt-1">One price list per customer category. The public website only shows the Individual prices.</p>
         </div>
-        <button onClick={() => setAdding(!adding)} className="btn-gold px-5 py-2.5 text-sm rounded-sm">
-          {adding ? "Cancel" : "+ Add Route"}
-        </button>
+        {isBase && (
+          <button onClick={() => setAdding(!adding)} className="btn-gold px-5 py-2.5 text-sm rounded-sm">
+            {adding ? "Cancel" : "+ Add Route"}
+          </button>
+        )}
       </div>
 
+      <div className="flex flex-wrap items-center gap-2 mb-5" role="tablist" aria-label="Customer category">
+        <span className="text-xs text-[#4a5568] uppercase tracking-wide mr-1">Price list for</span>
+        {CUSTOMER_TYPES.map((t) => (
+          <button
+            key={t.id}
+            role="tab"
+            aria-selected={tier === t.id}
+            onClick={() => { setTier(t.id); setEditing(null); setAdding(false); }}
+            className={`px-4 py-2 text-sm border rounded-sm transition-colors ${tier === t.id ? "bg-[#0B1929] text-white border-[#0B1929]" : "bg-white text-[#0B1929] border-[#d4cbbf] hover:border-[#C9A84C]"}`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {!isBase && (
+        <div className="bg-[#FDF8EC] border border-[#C9A84C]/50 px-4 py-3 text-sm text-[#0B1929] mb-5">
+          Set the prices you charge <strong>{tierLabel.toLowerCase()}</strong> customers. Leave a price empty to charge the same as Individual. Routes, minimum weight and doorstep charges are shared, and are changed on the Individual list.
+        </div>
+      )}
+
       {/* Add row */}
-      {adding && (
-        <form onSubmit={handleAdd} className="bg-white border border-[#C9A84C] p-5 mb-5 grid grid-cols-2 md:grid-cols-6 gap-3 items-end">
+      {adding && isBase && (
+        <form onSubmit={handleAdd} className="bg-white border border-[#C9A84C] p-5 mb-5 grid grid-cols-2 md:grid-cols-7 gap-3 items-end">
           <div className="md:col-span-2">
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Route</label>
             <RoutePicker value={newRow.route} onChange={(route) => setNewRow({ ...newRow, route })} />
@@ -1979,6 +2070,10 @@ function RatesManager() {
             <input required type="number" step="0.01" value={newRow.sea} onChange={(e) => setNewRow({ ...newRow, sea: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="0.00" />
           </div>
           <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Express (₦/kg)</label>
+            <input type="number" step="0.01" value={newRow.express} onChange={(e) => setNewRow({ ...newRow, express: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="0 = none" />
+          </div>
+          <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Min. kg</label>
             <input type="number" value={newRow.minKg} onChange={(e) => setNewRow({ ...newRow, minKg: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" />
           </div>
@@ -1986,7 +2081,7 @@ function RatesManager() {
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Doorstep (₦/kg)</label>
             <input type="number" step="0.01" value={newRow.door} onChange={(e) => setNewRow({ ...newRow, door: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="0 = free" />
           </div>
-          <div className="md:col-span-6 flex gap-3">
+          <div className="md:col-span-7 flex gap-3">
             <button type="submit" className="btn-gold px-6 py-2.5 text-sm rounded-sm">Add Route</button>
             <button type="button" onClick={() => setAdding(false)} className="btn-outline px-6 py-2.5 text-sm rounded-sm">Cancel</button>
           </div>
@@ -1994,10 +2089,10 @@ function RatesManager() {
       )}
 
       <div className="bg-white border border-[#d4cbbf] overflow-x-auto">
-        <table className="w-full min-w-[760px] text-sm">
+        <table className="w-full min-w-[860px] text-sm">
           <thead>
             <tr className="border-b border-[#d4cbbf] bg-[#F5F0E8]">
-              {["Route", "Air Freight (₦/kg)", "Sea Freight (₦/kg)", "Min. Weight (kg)", "Doorstep extra (₦/kg)", "Actions"].map((h) => (
+              {headers.map((h) => (
                 <th key={h} className="text-left text-[#4a5568] text-xs tracking-widest uppercase px-5 py-3 font-medium">{h}</th>
               ))}
             </tr>
@@ -2008,20 +2103,23 @@ function RatesManager() {
                 {editing === r.id ? (
                   <>
                     <td className="px-5 py-3 min-w-[200px]">
-                      <RoutePicker compact value={String(editVals.route ?? "")} onChange={(route) => setEditVals({ ...editVals, route })} />
+                      {isBase
+                        ? <RoutePicker compact value={editVals.route ?? ""} onChange={(route) => setEditVals({ ...editVals, route })} />
+                        : <span className="text-[#0B1929] font-medium">{r.route}</span>}
                     </td>
-                    <td className="px-5 py-3">
-                      <input type="number" step="0.01" value={String(editVals.air ?? "")} onChange={(e) => setEditVals({ ...editVals, air: parseFloat(e.target.value) })} className="w-24 px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm mono" />
-                    </td>
-                    <td className="px-5 py-3">
-                      <input type="number" step="0.01" value={String(editVals.sea ?? "")} onChange={(e) => setEditVals({ ...editVals, sea: parseFloat(e.target.value) })} className="w-24 px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm mono" />
-                    </td>
-                    <td className="px-5 py-3">
-                      <input type="number" value={String(editVals.minKg ?? "")} onChange={(e) => setEditVals({ ...editVals, minKg: parseFloat(e.target.value) })} className="w-20 px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm mono" />
-                    </td>
-                    <td className="px-5 py-3">
-                      <input type="number" step="0.01" value={String(editVals.door ?? "")} onChange={(e) => setEditVals({ ...editVals, door: parseFloat(e.target.value) })} className="w-24 px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm mono" aria-label="Doorstep extra per kg" />
-                    </td>
+                    <td className="px-5 py-3">{priceInput("air", r)}</td>
+                    <td className="px-5 py-3">{priceInput("sea", r)}</td>
+                    <td className="px-5 py-3">{priceInput("express", r)}</td>
+                    {isBase && (
+                      <>
+                        <td className="px-5 py-3">
+                          <input type="number" value={editVals.minKg ?? ""} onChange={(e) => setEditVals({ ...editVals, minKg: e.target.value })} className="w-20 px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm mono" aria-label="Minimum weight" />
+                        </td>
+                        <td className="px-5 py-3">
+                          <input type="number" step="0.01" value={editVals.door ?? ""} onChange={(e) => setEditVals({ ...editVals, door: e.target.value })} className="w-24 px-2 py-1.5 border border-[#C9A84C] text-sm rounded-sm mono" placeholder="0 = free" aria-label="Doorstep extra per kg" />
+                        </td>
+                      </>
+                    )}
                     <td className="px-5 py-3">
                       <div className="flex gap-2">
                         <button onClick={() => commitEdit(r.id)} className="text-xs px-3 py-1.5 bg-green-500 text-white hover:bg-green-600 transition-colors">Save</button>
@@ -2032,14 +2130,19 @@ function RatesManager() {
                 ) : (
                   <>
                     <td className="px-5 py-3 text-[#0B1929] font-medium">{r.route}</td>
-                    <td className="px-5 py-3 mono text-[#C9A84C] font-semibold">₦{r.air.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                    <td className="px-5 py-3 mono text-[#C9A84C] font-semibold">₦{r.sea.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                    <td className="px-5 py-3 mono text-[#4a5568]">{r.minKg} kg</td>
-                    <td className="px-5 py-3 mono text-[#4a5568]">{r.door ? `₦${r.door.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "Free"}</td>
+                    <td className="px-5 py-3">{cell(r, "air")}</td>
+                    <td className="px-5 py-3">{cell(r, "sea")}</td>
+                    <td className="px-5 py-3">{cell(r, "express")}</td>
+                    {isBase && (
+                      <>
+                        <td className="px-5 py-3 mono text-[#4a5568]">{r.minKg} kg</td>
+                        <td className="px-5 py-3 mono text-[#4a5568]">{r.door ? money(r.door) : "Free"}</td>
+                      </>
+                    )}
                     <td className="px-5 py-3">
                       <div className="flex gap-2">
-                        <button onClick={() => startEdit(r)} className="text-xs px-3 py-1.5 bg-[#0B1929] text-white hover:bg-[#122138] transition-colors">Edit</button>
-                        <button onClick={() => handleDelete(r.id)} className="text-xs px-3 py-1.5 border border-red-200 text-red-500 hover:bg-red-50 transition-colors">Delete</button>
+                        <button onClick={() => startEdit(r)} className="text-xs px-3 py-1.5 bg-[#0B1929] text-white hover:bg-[#122138] transition-colors">{isBase ? "Edit" : "Set prices"}</button>
+                        {isBase && <button onClick={() => handleDelete(r.id)} className="text-xs px-3 py-1.5 border border-red-200 text-red-500 hover:bg-red-50 transition-colors">Delete</button>}
                       </div>
                     </td>
                   </>
@@ -2058,7 +2161,7 @@ function RatesManager() {
       </div>
 
       <div className="mt-4 bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-3 text-xs text-[#4a5568]">
-        💡 <strong>Note:</strong> Rates are saved to the database as soon as you confirm an edit. The public Shipping Rates page will reflect your changes the next time it loads. Volumetric weight uses air divisor 5000, sea divisor 1000 (cm³ ÷ divisor = volumetric kg). <strong>Doorstep extra</strong> is added per chargeable kg (VAT on top) when the customer chooses doorstep delivery; leave it at 0 if delivery is free on that route.
+        💡 <strong>Note:</strong> Rates are saved as soon as you confirm an edit. When you register a shipment, pick the customer's category and the price per kg comes from that category's list. <strong>Express Courier</strong> is for DHL, FedEx, UPS and similar; leave it empty on routes where you don't offer it. Volumetric weight uses divisor 5000 for air and express, 1000 for sea. <strong>Doorstep extra</strong> is added per chargeable kg (VAT on top) when the customer chooses doorstep delivery.
       </div>
     </div>
   );
@@ -2378,7 +2481,7 @@ function ReportsView({ shipments, preparedBy, showProfit = false }: { shipments:
       <div className="bg-white border border-[#d4cbbf] p-4 mb-6 flex flex-wrap items-end gap-4">
         <label className="text-xs text-[#4a5568]">Service
           <select value={service} onChange={(e) => setService(e.target.value)} className="block mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]">
-            <option value="">All services</option><option>Air Freight</option><option>Sea Freight</option>
+            <option value="">All services</option>{SERVICE_TYPES.map((t) => <option key={t}>{t}</option>)}
           </select>
         </label>
         <label className="text-xs text-[#4a5568]">Status
