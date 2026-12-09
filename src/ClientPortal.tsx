@@ -16,6 +16,7 @@ import {
   requestPasswordReset,
   resetPasswordWithCode,
   registerClient,
+  takeIdleNotice,
   loadReceivers,
   addReceiver,
   removeReceiver,
@@ -75,6 +76,7 @@ export type LoginMode = "signin" | "register";
 
 function ClientLogin({ onSignedIn, startWith = "signin" }: { onSignedIn: () => void; startWith?: LoginMode }) {
   const [mode, setMode] = useState<LoginMode>(startWith);
+  const [idleNotice] = useState(() => takeIdleNotice());
   const [method, setMethod] = useState<"password" | "phone" | "email">("password");
   return (
     <div className="max-w-md mx-auto bg-white border border-[#d4cbbf] p-6 sm:p-8">
@@ -93,6 +95,9 @@ function ClientLogin({ onSignedIn, startWith = "signin" }: { onSignedIn: () => v
         </>
       ) : (
         <>
+          {idleNotice && (
+            <p className="text-sm text-[#7a5c12] bg-[#FDF8EC] border border-[#C9A84C]/50 px-3 py-2 mb-4">🔒 You were signed out after 15 minutes of inactivity, to keep your account safe. Please sign in again.</p>
+          )}
           <h1 className="serif text-3xl text-[#0B1929] mb-2">Customer Login</h1>
           <p className="text-[#4a5568] text-sm mb-6">Track all your shipments, view invoices and pay online.</p>
           <div className={`grid ${EMAIL_LOGIN_ENABLED ? "grid-cols-3" : "grid-cols-2"} border border-[#d4cbbf] mb-5 text-sm`}>

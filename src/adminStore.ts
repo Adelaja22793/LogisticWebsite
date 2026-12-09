@@ -632,11 +632,46 @@ export async function clearShipmentPayment(ref: string): Promise<Shipment> {
 const CLIENT_KEY = "hgg_client_session";
 type ClientSession = { token: string; expiresAt: number; email: string };
 
+// ─── Sign out after inactivity ───
+/** Customers are signed out after this long with no clicks, typing, scrolling or taps. */
+export const CLIENT_IDLE_MS = 15 * 60 * 1000;
+const ACTIVE_KEY = "hgg_client_last_active";
+const IDLE_NOTICE_KEY = "hgg_client_idle_signed_out";
+
+/** Records activity now (shared across the customer's open tabs). */
+export function markClientActive(): void {
+  try { localStorage.setItem(ACTIVE_KEY, String(Date.now())); } catch { /* ignore */ }
+}
+export function clientLastActive(): number {
+  try { return Number(localStorage.getItem(ACTIVE_KEY)) || 0; } catch { return 0; }
+}
+/** Signs the customer out because they were inactive; the login screen then says why. */
+export function clientIdleSignOut(): void {
+  clientLogout();
+  try { sessionStorage.setItem(IDLE_NOTICE_KEY, "1"); } catch { /* ignore */ }
+}
+/** True once, right after an inactivity sign-out (for the login screen's notice). */
+export function takeIdleNotice(): boolean {
+  try {
+    const v = sessionStorage.getItem(IDLE_NOTICE_KEY) === "1";
+    sessionStorage.removeItem(IDLE_NOTICE_KEY);
+    return v;
+  } catch { return false; }
+}
+
+function storeClientSession(s: ClientSession) {
+  try { localStorage.setItem(CLIENT_KEY, JSON.stringify(s)); } catch { /* session lasts until reload */ }
+  markClientActive();
+}
+
 export function getClientSession(): ClientSession | null {
   try {
     const raw = localStorage.getItem(CLIENT_KEY);
     if (!raw) return null;
     const s = JSON.parse(raw) as ClientSession;
+    // Came back after being away too long (e.g. closed the tab while signed in): sign out.
+    const last = clientLastActive();
+    if (last && Date.now() - last > CLIENT_IDLE_MS) { clientIdleSignOut(); return null; }
     if (s.expiresAt > Date.now() && s.token) return s;
     localStorage.removeItem(CLIENT_KEY);
   } catch {
@@ -646,7 +681,7 @@ export function getClientSession(): ClientSession | null {
 }
 
 export function clientLogout(): void {
-  try { localStorage.removeItem(CLIENT_KEY); } catch { /* ignore */ }
+  try { localStorage.removeItem(CLIENT_KEY); localStorage.removeItem(ACTIVE_KEY); } catch { /* ignore */ }
 }
 
 export async function requestClientCode(email: string): Promise<string> {
@@ -655,7 +690,7 @@ export async function requestClientCode(email: string): Promise<string> {
 
 export async function verifyClientCode(email: string, code: string): Promise<ClientSession> {
   const s = await request<ClientSession>("/client/verify-code", { method: "POST", body: JSON.stringify({ email: email.trim(), code: code.trim() }) });
-  try { localStorage.setItem(CLIENT_KEY, JSON.stringify(s)); } catch { /* session lasts until reload */ }
+  storeClientSession(s);
   return s;
 }
 
@@ -680,14 +715,14 @@ export async function saveClientProfile(p: Omit<ClientProfile, "updatedAt">): Pr
 /** Sign in with a tracking number and the phone number saved on that shipment (no email needed). */
 export async function loginClientByRef(ref: string, phone: string): Promise<ClientSession> {
   const s = await request<ClientSession>("/client/login-ref", { method: "POST", body: JSON.stringify({ ref: ref.trim(), phone: phone.trim() }) });
-  try { localStorage.setItem(CLIENT_KEY, JSON.stringify(s)); } catch { /* session lasts until reload */ }
+  storeClientSession(s);
   return s;
 }
 
 /** Create a customer account (phone + password). ref is needed when the phone already has shipments. */
 export async function registerClient(a: { name: string; phone: string; email: string; password: string; ref?: string }): Promise<ClientSession> {
   const s = await request<ClientSession>("/client/register", { method: "POST", body: JSON.stringify(a) });
-  try { localStorage.setItem(CLIENT_KEY, JSON.stringify(s)); } catch { /* session lasts until reload */ }
+  storeClientSession(s);
   return s;
 }
 
@@ -699,13 +734,13 @@ export async function requestPasswordReset(phone: string): Promise<string> {
 /** Sets a new password with the emailed code, and signs the customer in. */
 export async function resetPasswordWithCode(phone: string, code: string, password: string): Promise<ClientSession> {
   const s = await request<ClientSession>("/client/reset-password", { method: "POST", body: JSON.stringify({ phone: phone.trim(), code: code.trim(), password }) });
-  try { localStorage.setItem(CLIENT_KEY, JSON.stringify(s)); } catch { /* session lasts until reload */ }
+  storeClientSession(s);
   return s;
 }
 
 export async function loginClientByPassword(phone: string, password: string): Promise<ClientSession> {
   const s = await request<ClientSession>("/client/login-password", { method: "POST", body: JSON.stringify({ phone: phone.trim(), password }) });
-  try { localStorage.setItem(CLIENT_KEY, JSON.stringify(s)); } catch { /* session lasts until reload */ }
+  storeClientSession(s);
   return s;
 }
 

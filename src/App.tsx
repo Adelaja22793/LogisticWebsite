@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import BrandLogo from "./BrandLogo";
 import { useSiteContact, telHref, activeSocials } from "./siteContact";
 import SocialLinks from "./SocialLinks";
@@ -9,7 +9,7 @@ import BankTransferBox from "./BankTransferBox";
 import { useInvoiceExtras, useVatPercent, vatLabel, describeExtra, DEFAULT_VAT } from "./invoiceExtras";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
 import { findRateFor } from "./routeFormat";
-import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession, bookShipment, loadReceivers, ShipmentReceiver } from "./adminStore";
+import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession, bookShipment, loadReceivers, ShipmentReceiver, CLIENT_IDLE_MS, markClientActive, clientLastActive, clientIdleSignOut } from "./adminStore";
 
 function naira(n: number): string {
   return "₦" + n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -847,6 +847,44 @@ function Footer({ onNav, onAdmin }: { onNav: (p: NavPage) => void; onAdmin?: () 
 }
 
 // ─── Modals ───────────────────────────────────────────────────────────────────
+
+/** Signs a customer out after CLIENT_IDLE_MS with no activity, with a one-minute warning first.
+ *  Activity in any of their open tabs counts (it's shared through localStorage). */
+function IdleSignOut({ onSignedOut }: { onSignedOut: () => void }) {
+  const WARN_MS = 60 * 1000;
+  const [left, setLeft] = useState<number | null>(null); // seconds left, while the warning shows
+  useEffect(() => {
+    markClientActive();
+    let lastWrite = 0;
+    const activity = () => {
+      const now = Date.now();
+      if (now - lastWrite > 10000) { lastWrite = now; markClientActive(); }
+    };
+    const events = ["mousedown", "mousemove", "keydown", "scroll", "touchstart", "wheel"] as const;
+    events.forEach((e) => window.addEventListener(e, activity, { passive: true }));
+    const tick = window.setInterval(() => {
+      const idle = Date.now() - clientLastActive();
+      if (idle >= CLIENT_IDLE_MS) { clientIdleSignOut(); onSignedOut(); return; }
+      setLeft(idle >= CLIENT_IDLE_MS - WARN_MS ? Math.ceil((CLIENT_IDLE_MS - idle) / 1000) : null);
+    }, 1000);
+    return () => { events.forEach((e) => window.removeEventListener(e, activity)); window.clearInterval(tick); };
+  }, [onSignedOut]);
+  if (left === null) return null;
+  return (
+    <div className="fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4" role="alertdialog" aria-modal="true" aria-labelledby="idle-title">
+      <div className="bg-white max-w-sm w-full p-6 text-center shadow-2xl">
+        <div className="text-3xl mb-2">⏳</div>
+        <h2 id="idle-title" className="serif text-2xl text-[#0B1929] mb-2">Are you still there?</h2>
+        <p className="text-sm text-[#4a5568] mb-1">For your security, you'll be signed out because you've been inactive.</p>
+        <p className="text-sm text-[#0B1929] mb-5">Signing out in <strong className="mono text-[#9a7b2e]">{left}s</strong></p>
+        <div className="flex gap-2">
+          <button onClick={() => { markClientActive(); setLeft(null); }} className="flex-1 btn-gold py-2.5 text-sm rounded-sm font-semibold">Stay signed in</button>
+          <button onClick={() => { clientIdleSignOut(); onSignedOut(); }} className="px-4 border border-[#d4cbbf] text-sm text-[#4a5568]">Sign out</button>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function ModalWrapper({ onClose, children, title, wide = false }: { onClose: () => void; children: React.ReactNode; title: string; wide?: boolean }) {
   useEffect(() => {
@@ -1982,6 +2020,11 @@ function App() {
   const [portalMode, setPortalMode] = useState<LoginMode>("signin");
   const [clientSignedIn, setClientSignedIn] = useState(() => !!getClientSession());
   useEffect(() => { if (page === "portal") window.scrollTo({ top: 0 }); }, [page]);
+  const onIdleSignedOut = useCallback(() => {
+    setClientSignedIn(false);
+    setPortalMode("signin");
+    setPortalKey((k) => k + 1); // shows the sign-in screen with the "signed out" notice
+  }, []);
   const setModal = (m: Modal) => {
     if (m === null) { setInvoicePreset(undefined); setEnquiryPrefill(undefined); }
     setModalRaw(m);
@@ -2046,6 +2089,8 @@ function App() {
         <PageContent page={page} onModal={setModal} onNav={setPage} clientSignedIn={clientSignedIn} />
       )}
       <Footer onNav={setPage} onAdmin={() => setAdminMode(true)} />
+
+      {clientSignedIn && <IdleSignOut onSignedOut={onIdleSignedOut} />}
 
       {/* Floating track button (not on the customer dashboard, which lists their shipments) */}
       {page !== "portal" && <button
