@@ -715,7 +715,7 @@ export async function loadClientOverview(): Promise<ClientOverview> {
   return request<ClientOverview>("/client/overview", {}, false, true);
 }
 
-export async function saveClientProfile(p: Omit<ClientProfile, "updatedAt">): Promise<ClientProfile> {
+export async function saveClientProfile(p: Omit<ClientProfile, "updatedAt"> & { email?: string }): Promise<ClientProfile> {
   return (await request<{ profile: ClientProfile }>("/client/profile", { method: "PUT", body: JSON.stringify(p) }, false, true)).profile;
 }
 /** Sign in with a tracking number and the phone number saved on that shipment (no email needed). */

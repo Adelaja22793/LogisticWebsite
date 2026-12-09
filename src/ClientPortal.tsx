@@ -889,6 +889,8 @@ function ProfileForm({ data, onSaved }: { data: ClientOverview; onSaved: () => v
     name: data.profile.name || "", phone: data.profile.phone || "",
     address: data.profile.address || "", city: data.profile.city || "", country: data.profile.country || "Nigeria",
   });
+  const byPhone = data.signedInWith === "phone";
+  const [email, setEmail] = useState(data.email || "");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
@@ -896,7 +898,7 @@ function ProfileForm({ data, onSaved }: { data: ClientOverview; onSaved: () => v
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true); setMsg(""); setErr("");
-    try { await saveClientProfile(p); setMsg("Saved. Your details will be filled in automatically next time."); onSaved(); }
+    try { await saveClientProfile(byPhone ? { ...p, email: email.trim() } : p); setMsg("Saved. Your details will be filled in automatically next time."); onSaved(); }
     catch (e) { setErr(e instanceof Error ? e.message : "Could not save."); }
     finally { setBusy(false); }
   };
@@ -907,9 +909,16 @@ function ProfileForm({ data, onSaved }: { data: ClientOverview; onSaved: () => v
         <div><label className={label}>Full name</label><input value={p.name} onChange={(e) => setP({ ...p, name: e.target.value })} className={input} /></div>
         <div><label className={label}>Phone</label><input value={p.phone} onChange={(e) => setP({ ...p, phone: e.target.value })} className={input} placeholder="+234 ..." /></div>
       </div>
-      {data.signedInWith === "phone"
-        ? <div><label className={label}>Signed in with</label><input value={prettyPhone(data.phone)} disabled className={`${input} bg-[#F5F0E8] text-[#4a5568]`} /></div>
-        : <div><label className={label}>Email</label><input value={data.email} disabled className={`${input} bg-[#F5F0E8] text-[#4a5568]`} /></div>}
+      {byPhone ? (
+        <div className="grid md:grid-cols-2 gap-4">
+          <div>
+            <label className={label}>Email</label>
+            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={input} placeholder="you@example.com" />
+            <p className="text-[11px] text-[#4a5568] mt-1">For receipts, invoices and password resets.</p>
+          </div>
+          <div><label className={label}>Signed in with</label><input value={prettyPhone(data.phone)} disabled className={`${input} bg-[#F5F0E8] text-[#4a5568]`} /></div>
+        </div>
+      ) : <div><label className={label}>Email</label><input value={data.email} disabled className={`${input} bg-[#F5F0E8] text-[#4a5568]`} /></div>}
       <div><label className={label}>Default pickup / delivery address</label><input value={p.address} onChange={(e) => setP({ ...p, address: e.target.value })} className={input} placeholder="Street and house number" /></div>
       <div className="grid md:grid-cols-2 gap-4">
         <div><label className={label}>City</label><input value={p.city} onChange={(e) => setP({ ...p, city: e.target.value })} className={input} /></div>

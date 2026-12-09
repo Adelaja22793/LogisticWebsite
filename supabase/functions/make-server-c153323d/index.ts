@@ -1484,7 +1484,7 @@ const profileKey = (email: string) => `clientprofile:${email}`;
 const normEmail = (v: unknown) => str(v, 200).toLowerCase();
 
 type ClientOtp = { hash: string; expiresAt: number; attempts: number; sends: number[] };
-type ClientProfile = { name: string; phone: string; address: string; city: string; country: string; updatedAt?: string };
+type ClientProfile = { name: string; phone: string; address: string; city: string; country: string; email?: string; updatedAt?: string };
 
 async function issueClientToken(email: string) {
   const expiresAt = Date.now() + CLIENT_TOKEN_TTL_MS;
@@ -1970,7 +1970,7 @@ app.get(`${P}/client/overview`, async (c) => {
     return c.json({
       hasPassword: !!account,
       // For a phone sign-in, show the email on their latest shipment (if any) and the phone they signed in with.
-      email: byPhone ? (shipments.find((s) => s.clientEmail)?.clientEmail || "").trim().toLowerCase() : email,
+      email: byPhone ? (account?.email || profile?.email || shipments.find((s) => s.clientEmail)?.clientEmail || "").trim().toLowerCase() : email,
       phone: byPhone ? `+${email.slice(4)}` : "",
       signedInWith: byPhone ? "phone" : "email",
       profile: { ...fallback, ...(profile ?? {}) },
@@ -2005,6 +2005,17 @@ app.put(`${P}/client/profile`, async (c) => {
       name: str(b.name, 120), phone: str(b.phone, 50), address: str(b.address, 300),
       city: str(b.city, 100), country: str(b.country, 100), updatedAt: new Date().toISOString(),
     };
+    // Phone sign-ins can add or change their email (used for receipts, invoices and password resets).
+    if (isPhoneId(email) && b.email !== undefined) {
+      const newEmail = normEmail(b.email);
+      if (newEmail && !EMAIL_RE.test(newEmail)) return c.json({ error: "Please enter a valid email address, or leave it empty." }, 400);
+      profile.email = newEmail;
+      const acc = (await kv.get(accountKey(email.slice(4)))) as ClientAccount | undefined;
+      if (acc && (acc.email || "") !== newEmail) {
+        await kv.set(accountKey(email.slice(4)), { ...acc, email: newEmail });
+        await logEvent({ by: "customer", byName: acc.name, area: "customer", target: email.slice(4), action: "Customer changed their email", details: [changeLine("Email", acc.email || "—", newEmail || "—")] });
+      }
+    }
     await kv.set(profileKey(email), profile);
     return c.json({ profile });
   } catch (e) {
