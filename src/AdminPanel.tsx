@@ -33,6 +33,8 @@ import {
   loadAdminRates,
   ratePerKg,
   lookupCustomers,
+  loadNotifyEmail,
+  saveNotifyEmail,
   type CustomerMatch,
   SERVICE_TYPES,
   COURIERS,
@@ -892,6 +894,51 @@ function WhatsAppButton({ shipment, kind, label }: {
 
 // ─── Website contact details ─────────────────────────────────────────────────
 
+const replySubject = (e: SavedEnquiry) => `Re: your ${e.type === "contact" ? "message" : "shipping enquiry"} — Hamsy-G Global Logistics`;
+
+/** Opens Gmail's compose window, addressed to the customer, with their message quoted. */
+function gmailReplyLink(e: SavedEnquiry): string {
+  const asked = e.details.message || e.details.cargo || e.details.notes || "";
+  const body = `Dear ${e.name},\n\nThank you for contacting Hamsy-G Global Logistics.\n\n\n\nKind regards,\nHamsy-G Global Logistics LTD` +
+    (asked ? `\n\n--- Your message ---\n${asked}` : "");
+  const enc = encodeURIComponent; // %20 for spaces: Gmail shows "+" literally in some browsers
+  return `https://mail.google.com/mail/?view=cm&fs=1&to=${enc(e.email)}&su=${enc(replySubject(e))}&body=${enc(body)}`;
+}
+
+/** Owners: the private inbox (e.g. the company Gmail) that website enquiries are emailed to. Saved on its own. */
+function EnquiryEmailBox({ publicEmail }: { publicEmail: string }) {
+  const [email, setEmail] = useState("");
+  const [saved, setSaved] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => { loadNotifyEmail().then((v) => { setEmail(v); setSaved(v); }).catch(() => { /* shown empty */ }); }, []);
+  const save = async () => {
+    setBusy(true); setMsg(null);
+    try {
+      const v = await saveNotifyEmail(email.trim());
+      setSaved(v); setEmail(v);
+      setMsg({ ok: true, text: v ? `Saved. Enquiries will be emailed to ${v}.` : "Saved. Enquiries will be emailed to the company email above." });
+    } catch (e) {
+      setMsg({ ok: false, text: e instanceof Error ? e.message : "Could not save." });
+    } finally { setBusy(false); }
+  };
+  const goesTo = saved || publicEmail;
+  return (
+    <div className="bg-[#FDF8EC] border border-[#C9A84C]/50 p-4">
+      <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">📧 Send website enquiries to</label>
+      <div className="flex flex-col sm:flex-row gap-2">
+        <input type="email" value={email} onChange={(e) => { setEmail(e.target.value); setMsg(null); }} className="flex-1 px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="e.g. hamsyglogistics@gmail.com" aria-label="Send website enquiries to" />
+        <button type="button" onClick={save} disabled={busy || email.trim() === saved} className="btn-gold px-5 py-2.5 text-sm rounded-sm font-semibold disabled:opacity-50">{busy ? "Saving…" : "Save"}</button>
+      </div>
+      <p className="text-xs text-[#4a5568] mt-1.5">
+        Private: customers never see it. Every "Send Enquiry", quote request and price estimate is emailed here, and you reply to the customer from this inbox. Leave empty to use the company email above.
+        {goesTo && <span className="block mt-0.5 text-[#0B1929]">Right now enquiries go to <strong>{goesTo}</strong>.</span>}
+      </p>
+      {msg && <p className={`text-xs mt-1 ${msg.ok ? "text-green-700" : "text-red-500"}`}>{msg.ok ? "✓ " : ""}{msg.text}</p>}
+    </div>
+  );
+}
+
 function SiteContactEditor() {
   const live = useSiteContact();
   const [form, setForm] = useState<SiteContact>(live);
@@ -942,8 +989,9 @@ function SiteContactEditor() {
         <div>
           <label className={label}>Email address *</label>
           <input required type="email" value={form.email} onChange={(e) => set("email", e.target.value)} className={input} placeholder="info@hamsygglobal.com" />
-          <p className="text-xs text-[#4a5568] mt-1">📧 Every "Send Enquiry", quote request and price estimate from the website is emailed to this address.</p>
+          <p className="text-xs text-[#4a5568] mt-1">Shown to customers on the website, invoices and waybills.</p>
         </div>
+        <EnquiryEmailBox publicEmail={form.email} />
         <div>
           <label className={label}>Office address *</label>
           <textarea required rows={3} value={form.address} onChange={(e) => set("address", e.target.value)} className={`${input} resize-none`} placeholder="Street, area, city" />
@@ -3056,10 +3104,18 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
 
                   <div className="flex gap-2 flex-wrap">
                     <a
-                      href={`mailto:${e.email}?subject=${encodeURIComponent("Your shipping enquiry — Hamsy-G Global Logistics")}`}
+                      href={gmailReplyLink(e)}
+                      target="_blank"
+                      rel="noopener noreferrer"
                       className="text-xs px-3 py-1.5 btn-gold"
                     >
-                      Reply by Email
+                      Reply with Gmail
+                    </a>
+                    <a
+                      href={`mailto:${e.email}?subject=${encodeURIComponent(replySubject(e))}`}
+                      className="text-xs px-3 py-1.5 border border-[#d4cbbf] text-[#0B1929] hover:bg-[#F5F0E8]"
+                    >
+                      Other email app
                     </a>
                     {onRegister && e.type === "enquiry" && (
                       <button onClick={() => onRegister(e)} className="text-xs px-3 py-1.5 border border-[#C9A84C] text-[#0B1929] hover:bg-[#F5F0E8]">

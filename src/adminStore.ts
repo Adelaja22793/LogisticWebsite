@@ -715,3 +715,11 @@ export type CustomerMatch = { phone: string; digits: string; name: string; email
 export async function lookupCustomers(q: string): Promise<CustomerMatch[]> {
   return (await request<{ customers: CustomerMatch[] }>(`/admin/customer-lookup?q=${encodeURIComponent(q)}`, {}, true)).customers;
 }
+
+/** Owners: the private address website enquiries are emailed to ("" = the public company email). */
+export async function loadNotifyEmail(): Promise<string> {
+  return (await request<{ email: string }>("/admin/notify-email", {}, true)).email;
+}
+export async function saveNotifyEmail(email: string): Promise<string> {
+  return (await request<{ email: string }>("/admin/notify-email", { method: "PUT", body: JSON.stringify({ email }) }, true)).email;
+}

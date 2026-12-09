@@ -772,8 +772,13 @@ const EMAIL_SENDING_ENABLED = false;
 const COMPANY_EMAILS_ENABLED = true;
 const EMAIL_OFF = "Email sending is turned off";
 
-/** The company email from Website Details, else the NOTIFY_EMAIL secret. */
+// Private address website enquiries are emailed to (e.g. the company Gmail). Never shown on the website.
+const NOTIFY_KEY = "settings:notify-email";
+
+/** Where enquiry emails go: the private enquiry email, else the public company email, else the NOTIFY_EMAIL secret. */
 async function companyEmail(): Promise<string> {
+  const priv = ((await kv.get(NOTIFY_KEY)) as { email?: string } | undefined)?.email;
+  if (priv && EMAIL_RE.test(priv)) return priv.trim().toLowerCase();
   const saved = ((await kv.get(CONTACT_KEY)) as Partial<SiteContact> | undefined)?.email;
   return (saved && EMAIL_RE.test(saved) ? saved : Deno.env.get("NOTIFY_EMAIL") || DEFAULT_NOTIFY_EMAIL).trim().toLowerCase();
 }
@@ -2238,6 +2243,33 @@ ${rows.map(([k, v]) => `<tr><td style="padding:10px 20px;border-bottom:1px solid
     return { ok: false, error: String(err).slice(0, 200) };
   }
 }
+
+// Owners: the private address website enquiries are emailed to.
+app.get(`${P}/admin/notify-email`, async (c) => {
+  if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can see this." }, 403);
+  try {
+    return c.json({ email: ((await kv.get(NOTIFY_KEY)) as { email?: string } | undefined)?.email ?? "" });
+  } catch (e) {
+    console.log("GET /admin/notify-email failed:", e);
+    return c.json({ error: "Could not load the enquiry email" }, 500);
+  }
+});
+
+app.put(`${P}/admin/notify-email`, async (c) => {
+  if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can change this." }, 403);
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    const email = str(b.email, 200).trim();
+    if (email && !EMAIL_RE.test(email)) return c.json({ error: "Please enter a valid email address, or leave it empty." }, 400);
+    const prev = ((await kv.get(NOTIFY_KEY)) as { email?: string } | undefined)?.email ?? "";
+    await kv.set(NOTIFY_KEY, { email });
+    if (prev !== email) await logBy(c, "settings", "contact", "Changed where website enquiries are emailed", [changeLine("Enquiry email", prev, email)]);
+    return c.json({ email });
+  } catch (e) {
+    console.log("PUT /admin/notify-email failed:", e);
+    return c.json({ error: "Could not save the enquiry email" }, 500);
+  }
+});
 
 app.put(`${P}/admin/site-contact`, async (c) => {
   if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can change the website details." }, 403);
