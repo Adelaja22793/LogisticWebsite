@@ -741,7 +741,7 @@ app.post(`${P}/invoice-lookup`, async (c) => {
 
 const DEFAULT_NOTIFY_EMAIL = "adelaja22793@gmail.com";
 const ENQUIRY_LABEL: Record<EnquiryType, string> = {
-  contact: "Contact Message",
+  contact: "Quote / Contact Request",
   enquiry: "Shipping Enquiry",
   quote: "Custom Quote Request",
 };
@@ -765,17 +765,26 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // Per-IP limit on website forms: 10 per 10 minutes.
 const rateLimited = async (ip: string) => (await attempts("form", ip, 10 * 60 * 1000)) > 10;
 
-// Email sending (Resend) is switched off for now: nothing is emailed, everything is still saved in admin.
-// Set to true to turn emails back on (the website has the same switch in src/emailSettings.ts).
+// Emails to customers (sign-in codes, shipment updates) are switched off for now.
+// Set to true to turn them back on (the website has the same switch in src/emailSettings.ts).
 const EMAIL_SENDING_ENABLED = false;
+// Emails to the company: every enquiry, quote request and contact message is copied to the company email.
+const COMPANY_EMAILS_ENABLED = true;
 const EMAIL_OFF = "Email sending is turned off";
 
+/** The company email from Website Details, else the NOTIFY_EMAIL secret. */
+async function companyEmail(): Promise<string> {
+  const saved = ((await kv.get(CONTACT_KEY)) as Partial<SiteContact> | undefined)?.email;
+  return (saved && EMAIL_RE.test(saved) ? saved : Deno.env.get("NOTIFY_EMAIL") || DEFAULT_NOTIFY_EMAIL).trim().toLowerCase();
+}
+
 async function sendEnquiryEmail(e: Enquiry): Promise<{ ok: boolean; error?: string }> {
-  if (!EMAIL_SENDING_ENABLED) return { ok: false, error: EMAIL_OFF };
+  if (!COMPANY_EMAILS_ENABLED) return { ok: false, error: EMAIL_OFF };
   const apiKey = Deno.env.get("RESEND_API_KEY");
   if (!apiKey) return { ok: false, error: "RESEND_API_KEY not set" };
   // Lowercased: Resend's test sender compares the recipient to the account email case-sensitively.
-  const to = (Deno.env.get("NOTIFY_EMAIL") || DEFAULT_NOTIFY_EMAIL).trim().toLowerCase();
+  const to = await companyEmail();
+  const adminLink = (Deno.env.get("SITE_URL") || "https://hamsygglobal.com/").trim().replace(/\/?$/, "/") + "?admin";
   const from = Deno.env.get("MAIL_FROM") || "Hamsy-G Website <onboarding@resend.dev>";
   const label = ENQUIRY_LABEL[e.type];
 
@@ -793,7 +802,8 @@ async function sendEnquiryEmail(e: Enquiry): Promise<{ ok: boolean; error?: stri
 <table style="width:100%;border-collapse:collapse;font-size:14px">
 ${rows.map(([k, v]) => `<tr><td style="padding:10px 12px;border-bottom:1px solid #eee;color:#4a5568;width:160px;vertical-align:top">${escapeHtml(k)}</td><td style="padding:10px 12px;border-bottom:1px solid #eee;color:#0B1929;white-space:pre-wrap">${escapeHtml(v)}</td></tr>`).join("\n")}
 </table>
-<p style="font-size:12px;color:#888;padding:12px">Reply to this email to respond directly to ${escapeHtml(e.name)}.</p>
+<p style="padding:16px 12px 4px"><a href="${escapeHtml(adminLink)}" style="background:#C9A84C;color:#0B1929;text-decoration:none;padding:10px 18px;font-size:14px;font-weight:bold;display:inline-block">Open in the admin portal</a></p>
+<p style="font-size:12px;color:#888;padding:12px">Reply to this email to respond directly to ${escapeHtml(e.name)}. It is also saved under Enquiries in the admin portal.</p>
 </div>`;
   const text = rows.map(([k, v]) => `${k}: ${v}`).join("\n");
 
@@ -851,26 +861,18 @@ app.post(`${P}/enquiries`, async (c) => {
     const id = `${createdAt.replace(/[-:.TZ]/g, "")}-${b64url(crypto.getRandomValues(new Uint8Array(4)))}`;
     const enquiry: Enquiry = { id, type, name, email, phone, details, createdAt };
 
-    // With email sending off, contact messages and quote requests are saved to the admin inbox too.
-    if (type === "enquiry" || !EMAIL_SENDING_ENABLED) {
-      // Shipping enquiries are saved first, so they're never lost even if the email fails.
-      if (type === "enquiry") enquiry.packageList = sanitizePackages(b.packageList);
-      enquiry.status = "new";
-      enquiry.emailed = false;
-      await kv.set(enquiryKey(id), enquiry);
-      const mail = await sendEnquiryEmail(enquiry);
-      if (mail.ok) {
-        enquiry.emailed = true;
-        await kv.set(enquiryKey(id), enquiry);
-      }
-      return c.json({ ok: true });
-    }
-
-    // Contact & Custom Quote: email only — nothing is written to the database. If sending fails,
-    // tell the visitor so they can try again or contact the office directly.
+    // Every message is saved to the admin Enquiries inbox first, so nothing is lost if the email fails,
+    // then a copy is emailed to the company email.
+    if (type === "enquiry") enquiry.packageList = sanitizePackages(b.packageList);
+    enquiry.status = "new";
+    enquiry.emailed = false;
+    await kv.set(enquiryKey(id), enquiry);
     const mail = await sendEnquiryEmail(enquiry);
-    if (!mail.ok) {
-      return c.json({ error: "Sorry, we couldn't send your message right now. Please try again, or email/call us directly." }, 502);
+    if (mail.ok) {
+      enquiry.emailed = true;
+      await kv.set(enquiryKey(id), enquiry);
+    } else {
+      console.log("Enquiry email not sent:", mail.error);
     }
     return c.json({ ok: true });
   } catch (e) {

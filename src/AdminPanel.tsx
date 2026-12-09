@@ -3049,8 +3049,8 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
                     </div>
                   )}
 
-                  {EMAIL_SENDING_ENABLED && e.emailed === false && (
-                    <p className="text-xs text-amber-700">The email notification for this enquiry didn't send — it's only here.</p>
+                  {e.emailed === false && (
+                    <p className="text-xs text-amber-700">The email copy to the company inbox didn't send, so this enquiry is only here.</p>
                   )}
 
                   <div className="flex gap-2 flex-wrap">
