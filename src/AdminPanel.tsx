@@ -39,6 +39,7 @@ import {
   type CustomerMatch,
   SERVICE_TYPES,
   COURIERS,
+  courierTrackUrl,
   CUSTOMER_TYPES,
   customerTypeLabel,
   type CustomerType,
@@ -358,6 +359,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
     service: "Air Freight" as Shipment["service"],
     customerType: "individual" as CustomerType,
     courier: "DHL",
+    courierTracking: "",
     cargoDesc: "",
     etaRaw: "",   // YYYY-MM-DD for the input
     eta: "",      // formatted display string
@@ -436,7 +438,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
       destination: `${form.destinationCity}, ${countryName(form.destinationCountry)}`,
       service: form.service,
       ...(form.customerType !== "individual" && { customerType: form.customerType }),
-      ...(form.service === "Express Courier" && { courier: form.courier }),
+      ...(form.service === "Express Courier" && { courier: form.courier, ...(form.courierTracking.trim() && { courierTracking: form.courierTracking.trim() }) }),
       weight: packages[0].weight,
       quantity: packages[0].quantity,
       dimensions: packages[0].dimensions,
@@ -631,6 +633,8 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
                 <select value={form.courier} onChange={(e) => setForm({ ...form, courier: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" aria-label="Courier">
                   {COURIERS.map((c) => <option key={c}>{c}</option>)}
                 </select>
+                <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1 mt-2">{form.courier === "Other" ? "Courier" : form.courier} tracking number</label>
+                <input value={form.courierTracking} onChange={(e) => setForm({ ...form, courierTracking: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white mono" placeholder="Optional. You can add it later." aria-label="Courier tracking number" />
               </div>
             )}
           </div>
@@ -1194,6 +1198,10 @@ function StatusEditor({ shipment: opened, onSaved, onClose }: { shipment: Shipme
   const [location, setLocation] = useState(shipment.location);
   const [eta, setEta] = useState(shipment.eta);
   const [batch, setBatch] = useState(shipment.batch ?? "");
+  const isExpress = shipment.service === "Express Courier";
+  const [courier, setCourier] = useState(shipment.courier || "DHL");
+  const [courierTracking, setCourierTracking] = useState(shipment.courierTracking ?? "");
+  const courierChanged = isExpress && (courier !== (shipment.courier || "DHL") || courierTracking.trim() !== (shipment.courierTracking ?? ""));
   const [svc, setSvc] = useState<{ receiveBy: ReceiveBy | undefined; addOns: AddOn[] }>({ receiveBy: shipment.receiveBy, addOns: shipment.addOns ?? [] });
   const svcChanged = svc.receiveBy !== shipment.receiveBy || [...svc.addOns].sort().join() !== [...(shipment.addOns ?? [])].sort().join();
   const [saved, setSaved] = useState(false);
@@ -1262,7 +1270,7 @@ function StatusEditor({ shipment: opened, onSaved, onClose }: { shipment: Shipme
         : showPod && podTouched ? { receivedBy, note: podNote, photo, signature } : undefined;
       const { notified: mail } = await updateShipment(
         shipment.ref,
-        { expectedUpdatedAt: shipment.updatedAt ?? "", steps, status, location, eta, ...(batch.trim() !== (shipment.batch ?? "") && { batch: batch.trim() }), ...(svcChanged && { receiveBy: svc.receiveBy ?? null, addOns: svc.addOns }), ...(delivery !== undefined && { delivery }), ...(isOwner && costsChanged && { costs: cleanCosts(costRows) }) },
+        { expectedUpdatedAt: shipment.updatedAt ?? "", steps, status, location, eta, ...(batch.trim() !== (shipment.batch ?? "") && { batch: batch.trim() }), ...(courierChanged && { courier, courierTracking: courierTracking.trim() }), ...(svcChanged && { receiveBy: svc.receiveBy ?? null, addOns: svc.addOns }), ...(delivery !== undefined && { delivery }), ...(isOwner && costsChanged && { costs: cleanCosts(costRows) }) },
         notifyClient
       );
       setNotified(mail);
@@ -1341,6 +1349,22 @@ function StatusEditor({ shipment: opened, onSaved, onClose }: { shipment: Shipme
           <div className="border border-[#d4cbbf] bg-[#faf7f1] p-4">
             <ServiceOptions receiveBy={svc.receiveBy} addOns={svc.addOns} onChange={setSvc} />
           </div>
+
+          {isExpress && (
+            <div className="border border-[#d4cbbf] bg-[#faf7f1] p-4">
+              <div className="text-xs text-[#4a5568] uppercase tracking-wide mb-2">🚚 Express courier</div>
+              <div className="grid sm:grid-cols-2 gap-3">
+                <select value={courier} onChange={(e) => setCourier(e.target.value)} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" aria-label="Courier">
+                  {COURIERS.map((c) => <option key={c}>{c}</option>)}
+                </select>
+                <input value={courierTracking} onChange={(e) => setCourierTracking(e.target.value)} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white mono" placeholder={`${courier} tracking number`} aria-label="Courier tracking number" />
+              </div>
+              {courierTrackUrl(courier, courierTracking) && (
+                <a href={courierTrackUrl(courier, courierTracking)} target="_blank" rel="noopener noreferrer" className="inline-block text-xs text-[#9a7b2e] underline mt-2">Open on {courier}'s website ↗</a>
+              )}
+              <p className="text-[11px] text-[#4a5568] mt-1">The customer sees this number, with a link, on their tracking page and in their account.</p>
+            </div>
+          )}
 
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Batch / Container No.</label>
@@ -1902,8 +1926,8 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
       cell: (s) => <><div className="text-[#0B1929] font-medium whitespace-nowrap">{s.clientName}</div><div className="text-[#4a5568] text-xs whitespace-nowrap">{s.clientPhone}{s.customerType && s.customerType !== "individual" && <span className="ml-1.5 text-[10px] px-1 py-px bg-[#FDF8EC] border border-[#C9A84C]/50 text-[#0B1929] uppercase tracking-wide">{customerTypeLabel(s.customerType)}</span>}</div></> },
     { id: "route", header: "Route", sort: (s) => s.destination.toLowerCase(), csv: (s) => `${s.origin} → ${s.destination}`, search: (s) => `${s.origin} ${s.destination}`,
       cell: (s) => <div className="text-xs whitespace-nowrap"><div className="text-[#0B1929]">→ {s.destination}</div><div className="text-[#4a5568]">from {s.origin}</div></div> },
-    { id: "service", header: "Service", sort: (s) => s.service, csv: (s) => (s.courier ? `${s.service} (${s.courier})` : s.service), search: (s) => `${s.service} ${s.courier ?? ""} ${customerTypeLabel(s.customerType)}`,
-      cell: (s) => <div className="text-[#4a5568] text-xs">{s.service}{s.courier && <span className="block text-[#0B1929] font-medium">{s.courier}</span>}<ServiceTags s={s} /></div> },
+    { id: "service", header: "Service", sort: (s) => s.service, csv: (s) => (s.courier ? `${s.service} (${s.courier})` : s.service), search: (s) => `${s.service} ${s.courier ?? ""} ${s.courierTracking ?? ""} ${customerTypeLabel(s.customerType)}`,
+      cell: (s) => <div className="text-[#4a5568] text-xs">{s.service}{s.courier && <span className="block text-[#0B1929] font-medium">{s.courier}{s.courierTracking && <span className="block mono font-normal text-[10px] text-[#4a5568]">{s.courierTracking}</span>}</span>}<ServiceTags s={s} /></div> },
     { id: "weight", header: "Weight / Qty", defaultHidden: true, sort: weightOf, csv: (s) => weightOf(s).toFixed(1),
       cell: (s) => {
         const pk = getPackages(s);

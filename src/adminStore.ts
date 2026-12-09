@@ -23,6 +23,8 @@ export type Shipment = {
   customerType?: CustomerType;
   /** For Express Courier: the carrier, e.g. DHL. */
   courier?: string;
+  /** For Express Courier: the carrier's own tracking (waybill) number. */
+  courierTracking?: string;
   weight: number;
   quantity: number;
   dimensions: { l: number; w: number; h: number };
@@ -63,6 +65,19 @@ export type Shipment = {
 export type ServiceType = "Air Freight" | "Sea Freight" | "Express Courier";
 export const SERVICE_TYPES: ServiceType[] = ["Air Freight", "Sea Freight", "Express Courier"];
 export const COURIERS = ["DHL", "FedEx", "UPS", "Aramex", "Other"];
+
+/** The courier's own tracking page for a tracking number, or "" when we don't know the courier. */
+export function courierTrackUrl(courier: string | undefined, num: string | undefined): string {
+  const n = encodeURIComponent((num || "").trim());
+  if (!n) return "";
+  switch ((courier || "").toLowerCase()) {
+    case "dhl": return `https://www.dhl.com/global-en/home/tracking/tracking-express.html?submit=1&tracking-id=${n}`;
+    case "fedex": return `https://www.fedex.com/fedextrack/?trknbr=${n}`;
+    case "ups": return `https://www.ups.com/track?tracknum=${n}`;
+    case "aramex": return `https://www.aramex.com/us/en/track/results?ShipmentNumber=${n}`;
+    default: return "";
+  }
+}
 
 export type CustomerType = "individual" | "corporate" | "agent";
 export const CUSTOMER_TYPES: { id: CustomerType; label: string }[] = [
@@ -201,7 +216,7 @@ export type StaffAccount = StaffUser & {
 /** What the public tracking endpoint returns (no client contact details or pricing). */
 export type TrackedShipment = Pick<
   Shipment,
-  "ref" | "origin" | "destination" | "service" | "status" | "location" | "eta" | "steps"
+  "ref" | "origin" | "destination" | "service" | "courier" | "courierTracking" | "status" | "location" | "eta" | "steps"
 > & { delivery?: Pick<ShipmentDelivery, "receivedBy" | "deliveredAt">; receiveBy?: ReceiveBy };
 
 export type TierPrices = { air?: number; sea?: number; express?: number };
@@ -395,7 +410,7 @@ export async function createShipment(
 
 export async function updateShipment(
   ref: string,
-  updates: Partial<Pick<Shipment, "steps" | "status" | "location" | "eta" | "costs" | "batch" | "addOns">> & {
+  updates: Partial<Pick<Shipment, "steps" | "status" | "location" | "eta" | "costs" | "batch" | "addOns" | "courier" | "courierTracking">> & {
     delivery?: DeliveryInput | null; bulk?: boolean;
     /** The shipment's updatedAt when the editor opened it. The server refuses the save if someone changed it since. */
     expectedUpdatedAt?: string;

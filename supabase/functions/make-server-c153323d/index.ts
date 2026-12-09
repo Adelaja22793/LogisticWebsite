@@ -129,6 +129,8 @@ type Shipment = {
   customerType?: CustomerType;
   /** For Express Courier: the carrier, e.g. DHL. */
   courier?: string;
+  /** For Express Courier: the carrier's own tracking (waybill) number. */
+  courierTracking?: string;
   weight: number;
   quantity: number;
   dimensions: { l: number; w: number; h: number };
@@ -514,6 +516,8 @@ function publicView(s: Shipment) {
     origin: s.origin,
     destination: s.destination,
     service: s.service,
+    ...(s.courier && { courier: s.courier }),
+    ...(s.courierTracking && { courierTracking: s.courierTracking }),
     status: s.status,
     location: s.location,
     eta: s.eta,
@@ -2658,6 +2662,7 @@ app.post(`${P}/admin/shipments`, async (c) => {
       service: b.service === "Sea Freight" ? "Sea Freight" : b.service === "Express Courier" ? "Express Courier" : "Air Freight",
       ...(asCustomerType(b.customerType) && asCustomerType(b.customerType) !== "individual" && { customerType: asCustomerType(b.customerType) }),
       ...(b.service === "Express Courier" && str(b.courier, 40) && { courier: str(b.courier, 40) }),
+      ...(b.service === "Express Courier" && str(b.courierTracking, 60) && { courierTracking: str(b.courierTracking, 60) }),
       weight: first ? first.weight : num(b.weight),
       quantity: first ? first.quantity : Math.max(1, Math.round(num(b.quantity)) || 1),
       dimensions: first ? first.dimensions : { l: num(b.dimensions?.l), w: num(b.dimensions?.w), h: num(b.dimensions?.h) },
@@ -2736,6 +2741,8 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
       ...(b.location !== undefined && { location: str(b.location, 200) }),
       ...(b.eta !== undefined && { eta: str(b.eta, 40) }),
       ...(b.batch !== undefined && { batch: str(b.batch, 60) }),
+      ...(b.courier !== undefined && existing.service === "Express Courier" && str(b.courier, 40) && { courier: str(b.courier, 40) }),
+      ...(b.courierTracking !== undefined && { courierTracking: str(b.courierTracking, 60) }),
       ...((b.receiveBy === null || asReceiveBy(b.receiveBy)) && { receiveBy: asReceiveBy(b.receiveBy) }),
       ...(b.addOns !== undefined && { addOns: asAddOns(b.addOns) }),
       ...(b.steps !== undefined && { steps: sanitizeSteps(b.steps) }),
@@ -2797,6 +2804,8 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
       details.push(changeLine("Extra services", (existing.addOns ?? []).map((a) => ADDON_LABEL[a]).join(", "), (updated.addOns ?? []).map((a) => ADDON_LABEL[a]).join(", ")));
     }
     if ((updated.batch || "") !== (existing.batch || "")) details.push(changeLine("Batch / container", existing.batch || "", updated.batch || ""));
+    if ((updated.courier || "") !== (existing.courier || "")) details.push(changeLine("Courier", existing.courier || "", updated.courier || ""));
+    if ((updated.courierTracking || "") !== (existing.courierTracking || "")) details.push(changeLine("Courier tracking number", existing.courierTracking || "", updated.courierTracking || ""));
     if (b.bulk === true && details.length) details.push("Part of a bulk update");
     if (b.steps !== undefined) {
       const was = new Map((existing.steps ?? []).map((st) => [st.label, st.done]));

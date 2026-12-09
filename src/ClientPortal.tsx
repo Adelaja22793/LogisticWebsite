@@ -31,6 +31,7 @@ import {
   packageTotals,
   describePackage,
   invoiceTotals,
+  courierTrackUrl,
 } from "./adminStore";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -482,10 +483,18 @@ function ShipmentDetail({ s, onPay, onInvoice }: { s: Shipment; onPay: () => voi
       {podOpen && (
         <PodViewer refNo={s.ref} delivery={s.delivery} images={pod} loading={!pod && !podErr} error={podErr} onClose={() => setPodOpen(false)} />
       )}
+      {s.courierTracking && (
+        <div className="border border-[#d4cbbf] bg-[#faf7f1] px-4 py-3 text-sm flex items-center justify-between gap-3 flex-wrap">
+          <span className="text-[#4a5568]">🚚 {s.courier || "Courier"} tracking number: <strong className="mono text-[#0B1929]">{s.courierTracking}</strong></span>
+          {courierTrackUrl(s.courier, s.courierTracking) && (
+            <a href={courierTrackUrl(s.courier, s.courierTracking)} target="_blank" rel="noopener noreferrer" className="text-xs px-3 py-2 border border-[#C9A84C] text-[#0B1929] hover:bg-[#C9A84C]/10">Track on {s.courier}'s website ↗</a>
+          )}
+        </div>
+      )}
       <div className="grid md:grid-cols-4 gap-4 text-sm">
         {[
           ["Route", `${s.origin} → ${s.destination}`],
-          ["Service", s.service],
+          ["Service", s.courier ? `${s.service} (${s.courier})` : s.service],
           ...(s.receiveBy ? [["Delivery option", s.receiveBy === "door" ? "Doorstep delivery" : "Office pick-up"]] : []),
           ...(s.addOns?.length ? [["Extra services", s.addOns.map((a) => (a === "packaging" ? "Packaging" : "Warehousing")).join(", ")]] : []),
           ["Current location", s.location || "—"],

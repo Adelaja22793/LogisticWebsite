@@ -9,7 +9,7 @@ import BankTransferBox from "./BankTransferBox";
 import { useInvoiceExtras, useVatPercent, vatLabel, describeExtra, DEFAULT_VAT } from "./invoiceExtras";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
 import { findRateFor } from "./routeFormat";
-import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession, bookShipment, loadReceivers, ShipmentReceiver, loadPublicFees, FeeSettings, DEFAULT_FEES, ratePerKg, COURIERS, ServiceType, ShipmentPackage, CLIENT_IDLE_MS, markClientActive, clientLastActive, clientIdleSignOut } from "./adminStore";
+import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession, bookShipment, loadReceivers, ShipmentReceiver, loadPublicFees, FeeSettings, DEFAULT_FEES, ratePerKg, COURIERS, courierTrackUrl, ServiceType, ShipmentPackage, CLIENT_IDLE_MS, markClientActive, clientLastActive, clientIdleSignOut } from "./adminStore";
 
 function naira(n: number): string {
   return "₦" + n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -402,6 +402,15 @@ function TrackingForm({ inline = false, initialRef = "" }: { inline?: boolean; i
           <div className={`text-xs mb-4 ${inline ? "text-white/50" : "text-[#4a5568]"}`}>
             Current location: <span className={inline ? "text-white" : "text-[#0B1929] font-medium"}>{result.location}</span>
           </div>
+          {result.courierTracking && (
+            <div className={`text-xs mb-4 -mt-2 px-3 py-2 border ${inline ? "border-white/15 text-white/70" : "border-[#d4cbbf] bg-[#faf7f1] text-[#4a5568]"}`}>
+              🚚 Sent with <strong className={inline ? "text-white" : "text-[#0B1929]"}>{result.courier || "courier"}</strong>, tracking number{" "}
+              <span className={`mono ${inline ? "text-white" : "text-[#0B1929]"}`}>{result.courierTracking}</span>
+              {courierTrackUrl(result.courier, result.courierTracking) && (
+                <> · <a href={courierTrackUrl(result.courier, result.courierTracking)} target="_blank" rel="noopener noreferrer" className="text-[#C9A84C] underline">Track on {result.courier}'s website ↗</a></>
+              )}
+            </div>
+          )}
           {result.receiveBy && (
             <div className={`text-xs mb-4 -mt-2 ${inline ? "text-white/50" : "text-[#4a5568]"}`}>
               Delivery option: <span className={inline ? "text-white" : "text-[#0B1929] font-medium"}>{result.receiveBy === "door" ? "Doorstep delivery" : "Office pick-up"}</span>
