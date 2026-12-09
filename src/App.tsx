@@ -143,7 +143,6 @@ function NavBar({ activePage, onNav, clientSignedIn, onAccount }: { activePage: 
   const links: { id: NavPage; label: string }[] = [
     { id: "home", label: "Home" },
     { id: "services", label: "Services" },
-    { id: "rates", label: "Shipping Rates" },
     { id: "how", label: "How It Works" },
     { id: "about", label: "About Us" },
     { id: "contact", label: "Contact" },
@@ -805,9 +804,9 @@ function Footer({ onNav, onAdmin }: { onNav: (p: NavPage) => void; onAdmin?: () 
           <div>
             <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-5">Navigation</div>
             <div className="space-y-2.5">
-              {(["home", "services", "rates", "how", "about", "contact"] as NavPage[]).map((p) => (
+              {(["home", "services", "how", "about", "contact"] as NavPage[]).map((p) => (
                 <button key={p} onClick={() => onNav(p)} className="block text-white/50 text-sm hover:text-white transition-colors capitalize">
-                  {p === "how" ? "How It Works" : p === "rates" ? "Shipping Rates" : p}
+                  {p === "how" ? "How It Works" : p}
                 </button>
               ))}
             </div>
