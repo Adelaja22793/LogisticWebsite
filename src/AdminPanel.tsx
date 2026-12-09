@@ -931,7 +931,7 @@ function EnquiryEmailBox({ publicEmail }: { publicEmail: string }) {
         <button type="button" onClick={save} disabled={busy || email.trim() === saved} className="btn-gold px-5 py-2.5 text-sm rounded-sm font-semibold disabled:opacity-50">{busy ? "Saving…" : "Save"}</button>
       </div>
       <p className="text-xs text-[#4a5568] mt-1.5">
-        When a customer clicks "Send Enquiry" or requests a quote, their email app opens addressed to this Gmail with their message filled in. Every enquiry is also saved under Enquiries, and you reply from this Gmail. Leave empty to use the company email above.
+        When a customer clicks "Send Enquiry" or requests a quote, it is emailed straight to this Gmail. Press Reply in Gmail to answer the customer. Every enquiry is also saved under Enquiries. Leave empty to use the company email above.
         {goesTo && <span className="block mt-0.5 text-[#0B1929]">Right now enquiries go to <strong>{goesTo}</strong>.</span>}
       </p>
       {msg && <p className={`text-xs mt-1 ${msg.ok ? "text-green-700" : "text-red-500"}`}>{msg.ok ? "✓ " : ""}{msg.text}</p>}
