@@ -608,14 +608,17 @@ export async function verifyPayment(reference: string): Promise<PaymentResult> {
 }
 
 /** Staff: record a payment made outside the website (cash, bank transfer…), or undo it. */
-export async function markShipmentPaidOffline(ref: string, opts: { amount?: number; reference?: string; extras?: InvoiceExtra[] }): Promise<Shipment> {
-  return (
-    await request<{ shipment: Shipment }>(
-      `/admin/shipments/${encodeURIComponent(ref)}`,
-      { method: "PUT", body: JSON.stringify({ markPaidOffline: opts }) },
-      true
-    )
-  ).shipment;
+export async function markShipmentPaidOffline(ref: string, opts: { amount?: number; reference?: string; extras?: InvoiceExtra[]; emailReceipt?: boolean }): Promise<{ shipment: Shipment; receipt?: NotifyResult }> {
+  return request<{ shipment: Shipment; receipt?: NotifyResult }>(
+    `/admin/shipments/${encodeURIComponent(ref)}`,
+    { method: "PUT", body: JSON.stringify({ markPaidOffline: opts }) },
+    true
+  );
+}
+
+/** Staff: email the customer their invoice with a "Pay online" button. */
+export async function sendShipmentInvoice(ref: string): Promise<string> {
+  return (await request<{ sentTo: string }>(`/admin/shipments/${encodeURIComponent(ref)}/send-invoice`, { method: "POST" }, true)).sentTo;
 }
 
 export async function clearShipmentPayment(ref: string): Promise<Shipment> {

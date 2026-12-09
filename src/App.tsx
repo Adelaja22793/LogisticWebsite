@@ -1181,17 +1181,19 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
   );
 }
 
-function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
+function InvoiceModal({ onClose, mode = "invoice", onPaid, preset, prefill }: {
   onClose: () => void;
   mode?: "invoice" | "pay";
   onPaid?: (reference: string) => void;
   /** Opened from the client portal: skip the look-up step. */
   preset?: { shipment: Shipment; email: string; showInvoice?: boolean };
+  /** Opened from the "Pay online" link in an invoice email: look the shipment up straight away. */
+  prefill?: { ref: string; email: string };
 }) {
   const contact = useSiteContact();
   const extraDefs = useInvoiceExtras();
-  const [refInput, setRefInput] = useState(preset?.shipment.ref ?? "");
-  const [emailInput, setEmailInput] = useState(preset?.email ?? "");
+  const [refInput, setRefInput] = useState(preset?.shipment.ref ?? prefill?.ref ?? "");
+  const [emailInput, setEmailInput] = useState(preset?.email ?? prefill?.email ?? "");
   const [shipment, setShipment] = useState<Shipment | null>(preset?.shipment ?? null);
   const [notFound, setNotFound] = useState(false);
   const [lookupError, setLookupError] = useState("");
@@ -1223,6 +1225,9 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
       setLooking(false);
     }
   };
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (prefill && !preset && prefill.ref && prefill.email) handleLookup(); }, []);
 
   const paid = shipment?.payment?.status === "paid" ? shipment.payment : null;
   const hasPrice = !!shipment && shipment.estimatedPrice > 0;
@@ -1568,8 +1573,8 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
   );
 }
 
-function PaymentModal({ onClose, onPaid, preset }: { onClose: () => void; onPaid: (reference: string) => void; preset?: { shipment: Shipment; email: string } }) {
-  return <InvoiceModal onClose={onClose} mode="pay" onPaid={onPaid} preset={preset} />;
+function PaymentModal({ onClose, onPaid, preset, prefill }: { onClose: () => void; onPaid: (reference: string) => void; preset?: { shipment: Shipment; email: string }; prefill?: { ref: string; email: string } }) {
+  return <InvoiceModal onClose={onClose} mode="pay" onPaid={onPaid} preset={preset} prefill={prefill} />;
 }
 
 /** Shown when the customer comes back from Paystack (?reference=…). Confirms the payment with our server. */
@@ -1945,6 +1950,18 @@ function App() {
     window.history.replaceState(null, "", window.location.pathname); // tidy the address bar
   }, [trackRef]);
 
+  // "Pay online" links in invoice emails open the payment window with ?pay=REF&email=…
+  const [payPrefill, setPayPrefill] = useState<{ ref: string; email: string } | undefined>(() => {
+    const q = new URLSearchParams(window.location.search);
+    const ref = (q.get("pay") || "").trim().slice(0, 40);
+    return ref ? { ref, email: (q.get("email") || "").trim().slice(0, 200) } : undefined;
+  });
+  useEffect(() => {
+    if (!payPrefill) return;
+    setModalRaw("payment");
+    window.history.replaceState(null, "", window.location.pathname); // tidy the address bar
+  }, [payPrefill]);
+
   // Secret URL-style trigger: add ?admin to URL or click hidden footer link
   useEffect(() => {
     if (window.location.search.includes("admin")) setAdminMode(true);
@@ -1990,7 +2007,7 @@ function App() {
       {modal === "enquiry" && <EnquiryModal prefill={enquiryPrefill} signedIn={clientSignedIn}
         onAccount={(m) => { setModal(null); setPortalMode(m); setPortalKey((k) => k + 1); setPage("portal"); }} onClose={() => { setModal(null); setPortalKey((k) => k + 1); }} />}
       {modal === "invoice" && <InvoiceModal preset={invoicePreset} onClose={() => setModal(null)} onPaid={(r) => { setModal(null); setPayRef(r); }} />}
-      {modal === "payment" && <PaymentModal preset={invoicePreset} onClose={() => setModal(null)} onPaid={(r) => { setModal(null); setPayRef(r); }} />}
+      {modal === "payment" && <PaymentModal preset={invoicePreset} prefill={payPrefill} onClose={() => { setPayPrefill(undefined); setModal(null); }} onPaid={(r) => { setPayPrefill(undefined); setModal(null); setPayRef(r); }} />}
       {payRef && <PaymentResultModal reference={payRef} cancelled={payCancelled} onClose={() => { setPayRef(null); setPortalKey((k) => k + 1); }} />}
       {modal === "rateRequest" && <RateRequestModal onClose={() => setModal(null)} />}
     </div>

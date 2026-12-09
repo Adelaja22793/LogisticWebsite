@@ -1019,7 +1019,7 @@ async function finalizePayment(reference: string): Promise<PaymentRecord | null>
         };
         await kv.set(key, s);
         await logEvent({ by: "system", byName: "Paystack", area: "shipment", target: s.ref, action: "Payment received online", details: [`${fmtNaira(record.amount)} via ${record.channel || "Paystack"} (ref ${reference})`] });
-        const sent = await sendReceiptEmail(s, record);
+        const sent = await sendReceiptEmail(s, { ...record, method: "paystack" });
         if (!sent.ok) console.log("Receipt email not sent:", sent.error);
       }
     }
@@ -1031,20 +1031,32 @@ async function finalizePayment(reference: string): Promise<PaymentRecord | null>
 }
 
 /** Emails the customer their receipt once an online payment is confirmed (sent once per payment reference). */
-async function sendReceiptEmail(s: Shipment, r: PaymentRecord): Promise<{ ok: boolean; error?: string }> {
+async function sendReceiptEmail(
+  s: Shipment,
+  r: { email?: string; amount: number; extraLines?: ExtraLine[]; vatPercent?: number; paidAt?: string; channel?: string; reference: string; method?: "paystack" | "offline" },
+): Promise<{ ok: boolean; error?: string }> {
   const to = (r.email || s.clientEmail || "").trim().toLowerCase();
   if (!EMAIL_RE.test(to)) return { ok: false, error: "No valid email for the receipt" };
   const lines = r.extraLines ?? [];
   const freight = s.estimatedPrice / (1 + (s.vatPercent ?? DEFAULT_VAT) / 100);
   const vatPct = r.vatPercent ?? DEFAULT_VAT;
-  const vat = r.amount - freight - lines.reduce((n, l) => n + l.amount, 0);
+  const extrasSum = lines.reduce((n, l) => n + l.amount, 0);
+  const vat = r.amount - freight - extrasSum;
+  // An office payment can be a different amount from the invoice; then only the total is shown.
+  const breakdownFits = Math.abs((freight + extrasSum) * (1 + vatPct / 100) - r.amount) < 1;
   const paidAt = new Date(r.paidAt || Date.now()).toLocaleString("en-GB", { timeZone: "Africa/Lagos", dateStyle: "medium", timeStyle: "short" }) + " WAT";
-  const method = r.channel ? r.channel.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "Online payment";
+  const offline = r.method === "offline";
+  const method = offline
+    ? `${r.reference && r.reference !== "OFFLINE" ? r.reference.split(" · ")[0] : "Payment"} (confirmed by our office)`
+    : r.channel ? r.channel.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "Online payment";
+  const offRef = offline ? r.reference.split(" · ").slice(1).join(" · ") : r.reference;
   const firstName = (s.clientName || "").split(" ")[0] || "there";
-  const charges: [string, number][] = [["Shipping charge", freight], ...lines.map((l) => [l.label, l.amount] as [string, number]), ...(vatPct > 0 ? [[`VAT (${vatPct}%)`, vat] as [string, number]] : [])];
+  const charges: [string, number][] = breakdownFits
+    ? [["Shipping charge", freight], ...lines.map((l) => [l.label, l.amount] as [string, number]), ...(vatPct > 0 ? [[`VAT (${vatPct}%)`, vat] as [string, number]] : [])]
+    : [];
   const details: [string, string][] = [
     ["Tracking number", s.ref], ["Route", `${s.origin || "—"} → ${s.destination || "—"}`], ["Service", s.service],
-    ["Paid on", paidAt], ["Payment method", method], ["Payment reference", r.reference],
+    ["Paid on", paidAt], ["Payment method", method], ...(offRef ? [["Payment reference", offRef] as [string, string]] : []),
   ];
   const td = "padding:10px 20px;border-bottom:1px solid #eee";
   const html = emailShell("Payment Receipt", `<div style="padding:20px;color:#0B1929;font-size:15px">
@@ -1067,7 +1079,61 @@ ${charges.map(([k, v]) => `<tr><td style="${td};color:#4a5568">${escapeHtml(k)}<
     ...charges.map(([k, v]) => `${k}: ${fmtNaira(v)}`), `Total paid: ${fmtNaira(r.amount)}`, "",
     `Track your shipment: ${trackLink(s.ref)}`,
   ].join("\n");
-  return sendCustomerEmail({ to, subject: `Payment receipt: ${s.ref} (${fmtNaira(r.amount)})`, html, text, idempotencyKey: `receipt-${r.reference}` });
+  return sendCustomerEmail({ to, subject: `Payment receipt: ${s.ref} (${fmtNaira(r.amount)})`, html, text, idempotencyKey: `receipt-${s.ref}-${r.paidAt || r.reference}` });
+}
+
+/** "Pay online" link: opens the website's payment window for this shipment, already filled in. */
+function payLink(s: Shipment): string {
+  const base = (Deno.env.get("SITE_URL") || "https://hamsygglobal.com/").trim();
+  const sep = base.includes("?") ? "&" : "?";
+  return `${base}${sep}pay=${encodeURIComponent(s.ref)}&email=${encodeURIComponent((s.clientEmail || "").trim().toLowerCase())}`;
+}
+
+/** Amount the customer owes today (same maths as the invoice, before optional add-ons). */
+async function amountDue(s: Shipment): Promise<number> {
+  return invoiceTotals(s.estimatedPrice || 0, [], await getExtras(), s.vatPercent, await getVatPercent()).total;
+}
+
+/** Emails the customer their invoice with a "Pay online" button. */
+async function sendInvoiceEmail(s: Shipment): Promise<{ ok: boolean; error?: string }> {
+  const to = (s.clientEmail || "").trim().toLowerCase();
+  if (!EMAIL_RE.test(to)) return { ok: false, error: "No valid customer email on this shipment" };
+  if (!(s.estimatedPrice > 0)) return { ok: false, error: "This shipment has no price yet" };
+  if (s.payment?.status === "paid") return { ok: false, error: "This shipment is already paid" };
+  const due = await amountDue(s);
+  const online = !!Deno.env.get("PAYSTACK_SECRET_KEY");
+  const firstName = (s.clientName || "").split(" ")[0] || "there";
+  const contact = ((await kv.get(CONTACT_KEY)) ?? {}) as Partial<SiteContact>;
+  const bank: [string, string][] = contact.accountNumber
+    ? [["Bank", contact.bankName || "—"], ["Account number", contact.accountNumber], ["Account name", contact.accountName || "—"]]
+    : [];
+  const details: [string, string][] = [
+    ["Tracking number", s.ref], ["Route", `${s.origin || "—"} → ${s.destination || "—"}`], ["Service", s.service],
+  ];
+  const td = "padding:10px 20px;border-bottom:1px solid #eee";
+  const table = (rows: [string, string][]) => `<table style="width:100%;border-collapse:collapse;font-size:14px">
+${rows.map(([k, v]) => `<tr><td style="${td};color:#4a5568;width:170px">${escapeHtml(k)}</td><td style="${td}">${escapeHtml(v)}</td></tr>`).join("\n")}
+</table>`;
+  const intro = online
+    ? "Your invoice is ready. You can pay online by card, bank transfer or USSD with the button below."
+    : "Your invoice is ready. Please pay by bank transfer to the account below, or at our office.";
+  const html = emailShell("Invoice Ready", `<div style="padding:20px;color:#0B1929;font-size:15px">
+<p>Hello ${escapeHtml(firstName)},</p>
+<p>${escapeHtml(intro)}</p>
+<p style="font-size:26px;font-weight:bold;margin:18px 0 4px">${escapeHtml(fmtNaira(due))}</p>
+<p style="color:#b7791f;font-weight:bold;margin:0">Payment due</p>
+</div>
+${table(details)}
+<div style="padding:20px"><a href="${escapeHtml(online ? payLink(s) : trackLink(s.ref))}" style="display:inline-block;background:#C9A84C;color:#0B1929;text-decoration:none;font-weight:bold;padding:12px 22px;border-radius:4px">${online ? "View invoice &amp; pay online" : "Track shipment"}</a></div>
+${bank.length ? `<p style="padding:16px 20px 0;margin:0;font-size:13px;color:#4a5568;text-transform:uppercase;letter-spacing:1px">${online ? "Or pay by bank transfer" : "Pay by bank transfer"}</p>${table(bank)}` : ""}
+<p style="font-size:12px;color:#888;padding:0 20px">Optional extras such as packaging or insurance can be added when you pay online.</p>`);
+  const text = [
+    `Hello ${firstName},`, "", intro, "", `Amount due: ${fmtNaira(due)}`, "",
+    ...details.map(([k, v]) => `${k}: ${v}`), "",
+    ...(bank.length ? [...bank.map(([k, v]) => `${k}: ${v}`), ""] : []),
+    online ? `Pay online: ${payLink(s)}` : `Track your shipment: ${trackLink(s.ref)}`,
+  ].join("\n");
+  return sendCustomerEmail({ to, subject: `Invoice for shipment ${s.ref}: ${fmtNaira(due)} due`, html, text });
 }
 
 // Start a payment: returns the Paystack checkout link. The amount is always computed here, never taken from the browser.
@@ -2530,6 +2596,8 @@ app.post(`${P}/admin/shipments`, async (c) => {
     await kv.set(shipmentKey(ref), shipment);
     // Email the customer unless staff ticked it off.
     const notified = b.notifyClient === false ? null : await sendShipmentUpdateEmail(shipment, "registered");
+    // Priced at registration: also send the invoice with a "Pay online" button.
+    const invoiced = b.notifyClient === false || !(shipment.estimatedPrice > 0) || !notified?.ok ? null : await sendInvoiceEmail(shipment);
     await logBy(c, "shipment", ref, "Registered shipment", [
       `Customer: ${shipment.clientName}`, `Route: ${shipment.origin} → ${shipment.destination}`,
       `Service: ${shipment.service}`, `Price: ${fmtNaira(shipment.estimatedPrice)}`,
@@ -2538,11 +2606,27 @@ app.post(`${P}/admin/shipments`, async (c) => {
       ...(shipment.receiver ? [`Receiver: ${shipment.receiver.name}${shipment.receiver.phone ? `, ${shipment.receiver.phone}` : ""}`] : []),
       ...(shipment.charges ?? []).map((x) => `${x.label}: ${fmtNaira(x.amount)}`),
       ...(notified?.ok ? ["Customer emailed"] : []),
+      ...(invoiced?.ok ? ["Invoice emailed"] : []),
     ]);
     return c.json({ shipment: staffView(c, shipment), notified }, 201);
   } catch (e) {
     console.log("POST /admin/shipments failed:", e);
     return c.json({ error: "Could not register shipment" }, 500);
+  }
+});
+
+// Staff: email the customer their invoice (again) with a "Pay online" button.
+app.post(`${P}/admin/shipments/:ref/send-invoice`, async (c) => {
+  try {
+    const s: Shipment | undefined = await kv.get(shipmentKey(c.req.param("ref")));
+    if (!s) return c.json({ error: "Shipment not found" }, 404);
+    const sent = await sendInvoiceEmail(s);
+    if (!sent.ok) return c.json({ error: sent.error || "The invoice email could not be sent." }, 400);
+    await logBy(c, "shipment", s.ref, "Emailed invoice to customer", [`To: ${s.clientEmail}`, `Amount due: ${fmtNaira(await amountDue(s))}`]);
+    return c.json({ ok: true, sentTo: s.clientEmail });
+  } catch (e) {
+    console.log("POST /admin/shipments/:ref/send-invoice failed:", e);
+    return c.json({ error: "Could not send the invoice" }, 500);
   }
 });
 
@@ -2612,6 +2696,9 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
     const changed = updated.status !== existing.status || updated.location !== existing.location || updated.eta !== existing.eta
       || (!!updated.delivery && !existing.delivery);
     const notified = changed && b.notifyClient !== false ? await sendShipmentUpdateEmail(updated, "update") : null;
+    const receipt = b.markPaidOffline && b.markPaidOffline.emailReceipt !== false && updated.payment
+      ? await sendReceiptEmail(updated, updated.payment)
+      : null;
 
     const details: string[] = [];
     if (updated.status !== existing.status) details.push(changeLine("Status", existing.status, updated.status));
@@ -2633,6 +2720,7 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
       }
     }
     if (b.markPaidOffline && updated.payment) details.push(`Marked paid offline: ${fmtNaira(updated.payment.amount)} (ref ${updated.payment.reference})`);
+    if (receipt?.ok) details.push("Receipt emailed to customer");
     if (b.clearPayment === true && existing.payment) details.push("Payment record cleared");
     if (b.delivery === null && existing.delivery) details.push("Proof of delivery removed");
     else if (b.delivery && updated.delivery) {
@@ -2647,7 +2735,7 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
       await logBy(c, "shipment", existing.ref, "Updated costs",
         [(updated.costs ?? []).map((x) => `${x.label} ${fmtNaira(x.amount)}`).join(", ") || "All costs removed", `Total: ${fmtNaira(total)}`], true);
     }
-    return c.json({ shipment: staffView(c, updated), notified });
+    return c.json({ shipment: staffView(c, updated), notified, ...(receipt && { receipt }) });
   } catch (e) {
     console.log("PUT /admin/shipments failed:", e);
     return c.json({ error: "Could not update shipment" }, 500);

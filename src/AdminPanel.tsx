@@ -26,6 +26,7 @@ import {
   loadActivity,
   deleteShipment,
   markShipmentPaidOffline,
+  sendShipmentInvoice,
   clearShipmentPayment,
   invoiceTotals,
   Shipment,
@@ -1082,16 +1083,28 @@ function PaymentPanel({ shipment, onChanged }: { shipment: Shipment; onChanged: 
   const [ref, setRef] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [note, setNote] = useState("");
+  const email = (shipment.clientEmail || "").trim();
+  const hasEmail = EMAIL_SENDING_ENABLED && VALID_EMAIL.test(email);
+  const [emailReceipt, setEmailReceipt] = useState(true);
   const isOwner = currentUser()?.role === "owner";
 
   const record = async () => {
     const n = Number(amount.replace(/,/g, ""));
     if (!(n > 0)) { setErr("Enter the amount received."); return; }
-    setBusy(true); setErr("");
+    setBusy(true); setErr(""); setNote("");
     try {
-      onChanged(await markShipmentPaidOffline(shipment.ref, { amount: n, reference: [method, ref.trim()].filter(Boolean).join(" · ") }));
+      const r = await markShipmentPaidOffline(shipment.ref, { amount: n, reference: [method, ref.trim()].filter(Boolean).join(" · "), emailReceipt: hasEmail && emailReceipt });
+      onChanged(r.shipment);
+      if (r.receipt) setNote(r.receipt.ok ? `✉ Receipt emailed to ${email}` : `Payment saved, but the receipt email was not sent: ${r.receipt.error || "unknown error"}`);
       setOpen(false);
     } catch (e) { setErr(e instanceof Error ? e.message : "Could not record the payment."); }
+    finally { setBusy(false); }
+  };
+  const emailInvoice = async () => {
+    setBusy(true); setErr(""); setNote("");
+    try { setNote(`✉ Invoice emailed to ${await sendShipmentInvoice(shipment.ref)}`); }
+    catch (e) { setErr(e instanceof Error ? e.message : "Could not email the invoice."); }
     finally { setBusy(false); }
   };
   const undo = async () => {
@@ -1119,7 +1132,12 @@ function PaymentPanel({ shipment, onChanged }: { shipment: Shipment; onChanged: 
       ) : !open ? (
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <span className="text-sm text-[#0B1929]">Not paid yet · <span className="mono font-semibold">{fmt(due)}</span> due</span>
-          <button type="button" onClick={() => setOpen(true)} className="text-sm px-4 py-2 border border-green-700 text-green-800 hover:bg-green-50 font-medium">Mark as paid</button>
+          <div className="flex gap-2 flex-wrap">
+            {hasEmail && (
+              <button type="button" onClick={emailInvoice} disabled={busy} title={`Sends the invoice with a "Pay online" button to ${email}`} className="text-sm px-4 py-2 border border-[#0B1929] text-[#0B1929] hover:bg-[#F5F0E8] font-medium disabled:opacity-60">{busy ? "Sending…" : "✉ Email invoice"}</button>
+            )}
+            <button type="button" onClick={() => { setOpen(true); setNote(""); }} className="text-sm px-4 py-2 border border-green-700 text-green-800 hover:bg-green-50 font-medium">Mark as paid</button>
+          </div>
         </div>
       ) : (
         <div className="space-y-3">
@@ -1139,12 +1157,19 @@ function PaymentPanel({ shipment, onChanged }: { shipment: Shipment; onChanged: 
               <input value={ref} onChange={(e) => setRef(e.target.value)} placeholder={method === "Bank transfer" ? "Sender name or bank ref" : "Receipt number"} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" />
             </div>
           </div>
+          {hasEmail && (
+            <label className="flex items-start gap-2 text-sm cursor-pointer">
+              <input type="checkbox" className="mt-0.5 w-4 h-4 accent-[#C9A84C]" checked={emailReceipt} onChange={(e) => setEmailReceipt(e.target.checked)} />
+              <span>Email the customer a receipt <span className="block text-xs text-[#4a5568]">Sends to <span className="mono">{email}</span></span></span>
+            </label>
+          )}
           <div className="flex gap-2">
             <button type="button" onClick={record} disabled={busy} className="flex-1 bg-green-700 text-white py-2.5 text-sm font-medium disabled:opacity-60">{busy ? "Saving…" : `Record ${method.toLowerCase()} payment`}</button>
             <button type="button" onClick={() => { setOpen(false); setErr(""); }} className="px-4 border border-[#d4cbbf] text-sm text-[#4a5568]">Cancel</button>
           </div>
         </div>
       )}
+      {note && <p className={`text-xs ${note.startsWith("✉") ? "text-green-700" : "text-red-500"}`}>{note}</p>}
       {err && <p className="text-red-500 text-xs">{err}</p>}
     </div>
   );
