@@ -768,6 +768,8 @@ const rateLimited = async (ip: string) => (await attempts("form", ip, 10 * 60 * 
 // Emails to customers (sign-in codes, shipment updates) are switched off for now.
 // Set to true to turn them back on (the website has the same switch in src/emailSettings.ts).
 const EMAIL_SENDING_ENABLED = false;
+// Shipment status emails to customers (registered / status changed), sent from the verified Resend domain.
+const SHIPMENT_EMAILS_ENABLED = true;
 // Emails to the company: every enquiry, quote request and contact message is emailed to the company Gmail (via Resend).
 const COMPANY_EMAILS_ENABLED = true;
 const EMAIL_OFF = "Email sending is turned off";
@@ -2188,11 +2190,12 @@ async function sendShipmentUpdateEmail(
 ): Promise<{ ok: boolean; error?: string }> {
   const to = (s.clientEmail || "").trim().toLowerCase();
   if (!EMAIL_RE.test(to)) return { ok: false, error: "No valid customer email on this shipment" };
-  if (!EMAIL_SENDING_ENABLED) return { ok: false, error: EMAIL_OFF };
+  if (!SHIPMENT_EMAILS_ENABLED) return { ok: false, error: EMAIL_OFF };
   const apiKey = Deno.env.get("RESEND_API_KEY");
   if (!apiKey) return { ok: false, error: "RESEND_API_KEY not set" };
   const from = Deno.env.get("MAIL_FROM") || "Hamsy-G Global Logistics <noreply@hamsygglobal.com>";
-  const replyTo = (Deno.env.get("NOTIFY_EMAIL") || DEFAULT_NOTIFY_EMAIL).trim();
+  // Customer replies go to the company Gmail set in Website Details.
+  const replyTo = await companyEmail();
   const link = trackLink(s.ref);
   const firstName = (s.clientName || "").split(" ")[0] || "there";
   const intro = kind === "registered"

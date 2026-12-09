@@ -1,3 +1,4 @@
-// Email sending (through Resend) is switched off for now. Set to true to turn customer emails back on;
-// the server has the same switch (EMAIL_SENDING_ENABLED in the Supabase function).
-export const EMAIL_SENDING_ENABLED = false;
+// Shipment status emails to customers (sent through Resend from the company domain).
+// Turns the "Email the customer" options on in the admin portal; the server has the same switch
+// (SHIPMENT_EMAILS_ENABLED in the Supabase function).
+export const EMAIL_SENDING_ENABLED = true;
