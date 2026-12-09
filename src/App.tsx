@@ -185,7 +185,7 @@ function NavBar({ activePage, onNav, clientSignedIn, onAccount }: { activePage: 
           onClick={() => onAccount("signin")}
           className={`px-4 py-2 text-sm border ${activePage === "portal" ? "border-[#C9A84C] text-[#C9A84C]" : "border-white/30 text-white/90 hover:border-white"}`}
         >
-          {clientSignedIn ? "My Account" : "Client Login"}
+          {clientSignedIn ? "My Account" : "Customer Login"}
         </button>
         {!clientSignedIn && (
           <button onClick={() => onAccount("register")} className="px-4 py-2 text-sm border border-white/30 text-white/90 hover:border-white">
@@ -233,7 +233,7 @@ function NavBar({ activePage, onNav, clientSignedIn, onAccount }: { activePage: 
                 onClick={() => { onAccount("signin"); setMobileOpen(false); }}
                 className="py-3.5 text-sm font-medium border border-white/40 text-white rounded-sm"
               >
-                {clientSignedIn ? "My Account" : "Client Login"}
+                {clientSignedIn ? "My Account" : "Customer Login"}
               </button>
               {!clientSignedIn && (
                 <button
@@ -303,7 +303,7 @@ function Hero({ onModal, onNav, signedIn }: { onModal: (m: Modal) => void; onNav
 
           {/* Stats */}
           <div className="grid grid-cols-3 gap-8 mt-16 pt-10 border-t border-white/10">
-            {[["150+", "Routes Covered"], ["99%", "On-Time Rate"], ["5K+", "Clients Served"]].map(([v, l]) => (
+            {[["150+", "Routes Covered"], ["99%", "On-Time Rate"], ["5K+", "Customers Served"]].map(([v, l]) => (
               <div key={l}>
                 <div className="serif text-3xl text-[#C9A84C]">{v}</div>
                 <div className="text-white/50 text-xs tracking-wide mt-1">{l}</div>
@@ -603,7 +603,7 @@ function AboutSection() {
             From the moment your shipment reaches our warehouse, our team manages packaging, weighing, documentation, and airline handover. At the destination, our broker network ensures swift clearance and delivery — whether to your door or our office.
           </p>
           <p className="text-[#4a5568] leading-relaxed mb-10">
-            We believe logistics should be transparent and stress-free. That's why every client receives real-time updates, dedicated support, and clear, upfront pricing.
+            We believe logistics should be transparent and stress-free. That's why every customer receives real-time updates, dedicated support, and clear, upfront pricing.
           </p>
           <div className="grid grid-cols-3 gap-6">
             {[["Air Freight", "✈"], ["Sea Freight", "🚢"], ["Last Mile", "🚚"]].map(([l, ic]) => (

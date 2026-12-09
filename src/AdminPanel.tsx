@@ -424,13 +424,13 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
     <div className="text-center py-10">
       <div className="w-14 h-14 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] text-3xl mx-auto mb-4">✓</div>
       <h3 className="serif text-xl text-[#0B1929] mb-1">Shipment Registered</h3>
-      <p className="text-[#4a5568] text-sm mb-4">Share this reference number with the client.</p>
+      <p className="text-[#4a5568] text-sm mb-4">Share this reference number with the customer.</p>
       <div className="inline-block bg-[#0B1929] px-6 py-3 mb-5">
         <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-1">Tracking Reference</div>
         <div className="mono text-white text-xl font-bold tracking-wider">{done.ref}</div>
       </div>
       <div className="bg-[#F5F0E8] border border-[#d4cbbf] p-4 text-left max-w-xs mx-auto text-sm space-y-1.5 mb-6">
-        <div className="flex justify-between"><span className="text-[#4a5568]">Client</span><span className="text-[#0B1929] font-medium">{done.clientName}</span></div>
+        <div className="flex justify-between"><span className="text-[#4a5568]">Customer</span><span className="text-[#0B1929] font-medium">{done.clientName}</span></div>
         <div className="flex justify-between"><span className="text-[#4a5568]">Route</span><span className="text-[#0B1929]">{done.origin} → {done.destination}</span></div>
         <div className="flex justify-between"><span className="text-[#4a5568]">Total Est.</span><span className="text-[#C9A84C] font-bold">{fmt(done.estimatedPrice)}</span></div>
       </div>
@@ -465,11 +465,11 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Full Name *</label>
-            <input required value={form.clientName} onChange={(e) => setForm({ ...form, clientName: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="Client full name" />
+            <input required value={form.clientName} onChange={(e) => setForm({ ...form, clientName: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="Customer full name" />
           </div>
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Email *</label>
-            <input required type="email" value={form.clientEmail} onChange={(e) => setForm({ ...form, clientEmail: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="client@email.com" />
+            <input required type="email" value={form.clientEmail} onChange={(e) => setForm({ ...form, clientEmail: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="customer@email.com" />
           </div>
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Phone *</label>
@@ -1136,7 +1136,7 @@ function StatusEditor({ shipment: opened, onSaved, onClose }: { shipment: Shipme
         </div>
         <div className="p-6 space-y-5">
           <div className="bg-[#F5F0E8] border border-[#d4cbbf] px-4 py-3 text-sm">
-            <span className="text-[#4a5568]">Client: </span>
+            <span className="text-[#4a5568]">Customer: </span>
             <strong className="text-[#0B1929]">{shipment.clientName}</strong>
             <span className="text-[#4a5568] ml-3">{shipment.origin} → {shipment.destination}</span>
             <div className="text-xs text-[#4a5568] mt-1">
@@ -1169,7 +1169,7 @@ function StatusEditor({ shipment: opened, onSaved, onClose }: { shipment: Shipme
           </div>
 
           <div>
-            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Status (shown to client) *</label>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Status (shown to customer) *</label>
             <select value={status} onChange={(e) => setStatus(e.target.value)} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white">
               {STATUS_OPTIONS.map((o) => <option key={o}>{o}</option>)}
             </select>
@@ -1405,7 +1405,7 @@ function ActivityLog() {
           columns={columns}
           rowKey={keyOf}
           defaultSort={{ col: "when", dir: "desc" }}
-          searchPlaceholder="Search HGG-…, client, status…"
+          searchPlaceholder="Search HGG-…, customer, status…"
           emptyText="Nothing recorded for these filters."
           minWidth={820}
           filters={
@@ -1745,7 +1745,7 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
       cell: (s) => <div className="mono text-[#C9A84C] font-medium whitespace-nowrap">{s.ref}{s.batch && <div className="text-[10px] text-[#4a5568] font-normal">📦 {s.batch}</div>}</div> },
     { id: "created", header: "Registered", defaultHidden: true, sort: (s) => s.createdAt, csv: (s) => s.createdAt.slice(0, 10),
       cell: (s) => <span className="mono text-xs text-[#4a5568] whitespace-nowrap">{new Date(s.createdAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}</span> },
-    { id: "client", header: "Client", sort: (s) => s.clientName.toLowerCase(), csv: (s) => s.clientName, search: (s) => `${s.clientName} ${s.clientPhone} ${s.clientEmail}`,
+    { id: "client", header: "Customer", sort: (s) => s.clientName.toLowerCase(), csv: (s) => s.clientName, search: (s) => `${s.clientName} ${s.clientPhone} ${s.clientEmail}`,
       cell: (s) => <><div className="text-[#0B1929] font-medium whitespace-nowrap">{s.clientName}</div><div className="text-[#4a5568] text-xs whitespace-nowrap">{s.clientPhone}</div></> },
     { id: "route", header: "Route", sort: (s) => s.destination.toLowerCase(), csv: (s) => `${s.origin} → ${s.destination}`, search: (s) => `${s.origin} ${s.destination}`,
       cell: (s) => <div className="text-xs whitespace-nowrap"><div className="text-[#0B1929]">→ {s.destination}</div><div className="text-[#4a5568]">from {s.origin}</div></div> },
@@ -1790,7 +1790,7 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
         columns={columns}
         rowKey={(s) => s.ref}
         defaultSort={{ col: "created", dir: "desc" }}
-        searchPlaceholder="Search ref, client, phone, city, batch…"
+        searchPlaceholder="Search ref, customer, phone, city, batch…"
         emptyText={statusFilter || countryFilter ? "No shipments match these filters." : "No shipments registered yet."}
         minWidth={showProfit ? 1000 : 900}
         filters={
@@ -1864,7 +1864,7 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
           <div className="bg-white p-6 max-w-sm w-full">
             <h3 className="serif text-lg text-[#0B1929] mb-2">Delete Shipment?</h3>
             <p className="text-[#4a5568] text-sm mb-5">
-              This will permanently remove <strong className="mono text-[#C9A84C]">{confirmDel}</strong>. Clients will no longer be able to track it.
+              This will permanently remove <strong className="mono text-[#C9A84C]">{confirmDel}</strong>. Customers will no longer be able to track it.
             </p>
             <div className="flex gap-3">
               <button onClick={() => setConfirmDel(null)} className="flex-1 border border-[#d4cbbf] text-[#0B1929] py-2.5 text-sm hover:bg-[#F5F0E8] transition-colors">Cancel</button>
@@ -2227,13 +2227,13 @@ ${opts.includeProfit ? (() => {
 })() : ""}
 
 <h2>Outstanding payments</h2>
-<table><thead><tr><th>Reference</th><th>Client</th><th>Destination</th><th>Registered</th><th class="r">Days open</th><th class="r">Amount due</th></tr></thead><tbody>
+<table><thead><tr><th>Reference</th><th>Customer</th><th>Destination</th><th>Registered</th><th class="r">Days open</th><th class="r">Amount due</th></tr></thead><tbody>
 ${unpaid.map((s) => `<tr><td>${esc(s.ref)}</td><td>${esc(s.clientName)}<div class="muted">${esc(s.clientEmail)}</div></td><td>${esc(s.destination)}</td><td>${esc(day((s.createdAt || "").slice(0, 10)))}</td><td class="r">${s.createdAt ? Math.max(0, Math.floor((now - new Date(s.createdAt).getTime()) / 86400000)) : ""}</td><td class="r">${naira(s.estimatedPrice)}</td></tr>`).join("") || `<tr><td colspan="6" class="muted">No outstanding payments. 🎉</td></tr>`}
 ${unpaid.length ? `<tr><td colspan="5"><b>Total outstanding</b></td><td class="r"><b>${naira(outstanding)}</b></td></tr>` : ""}
 </tbody></table>
 
 <h2>Shipment register</h2>
-<table><thead><tr><th>Reference</th><th>Date</th><th>Client</th><th>Route</th><th>Service</th><th class="r">Weight</th><th>Status</th><th class="r">Value</th><th>Payment</th></tr></thead><tbody>
+<table><thead><tr><th>Reference</th><th>Date</th><th>Customer</th><th>Route</th><th>Service</th><th class="r">Weight</th><th>Status</th><th class="r">Value</th><th>Payment</th></tr></thead><tbody>
 ${rows.map((s) => `<tr><td>${esc(s.ref)}</td><td>${esc(day((s.createdAt || "").slice(0, 10)))}</td><td>${esc(s.clientName)}</td><td>${esc(s.origin)} → ${esc(s.destination)}</td><td>${esc(s.service)}</td><td class="r">${esc(s.weight)} kg</td><td>${esc(s.status)}</td><td class="r">${naira(s.estimatedPrice)}</td><td class="${s.payment?.status === "paid" ? "green" : "red"}">${s.payment?.status === "paid" ? "Paid" : "Unpaid"}</td></tr>`).join("") || `<tr><td colspan="9" class="muted">No shipments in this period.</td></tr>`}
 </tbody></table>
 
@@ -2302,7 +2302,7 @@ function ReportsView({ shipments, preparedBy, showProfit = false }: { shipments:
 
   const download = () => {
     const csv = toCsv([
-      ["Reference", "Date", "Client", "Email", "Phone", "Origin", "Destination", "Service", "Weight (kg)", "Quantity", "Status", "Estimated price (NGN)", "Payment", "Amount paid (NGN)", "Paid on", "Payment method", "Delivery option", "Extra services",
+      ["Reference", "Date", "Customer", "Email", "Phone", "Origin", "Destination", "Service", "Weight (kg)", "Quantity", "Status", "Estimated price (NGN)", "Payment", "Amount paid (NGN)", "Paid on", "Payment method", "Delivery option", "Extra services",
         ...(showProfit ? ["Revenue (NGN)", "Costs (NGN)", "Profit (NGN)", "Cost details"] : [])],
       ...rows.map((s) => [
         s.ref, (s.createdAt || "").slice(0, 10), s.clientName, s.clientEmail, s.clientPhone, s.origin, s.destination, s.service,
@@ -2396,7 +2396,7 @@ function ReportsView({ shipments, preparedBy, showProfit = false }: { shipments:
             <option value="">Paid and unpaid</option><option value="paid">Paid only</option><option value="unpaid">Unpaid only</option>
           </select>
         </label>
-        <label className="text-xs text-[#4a5568] flex-1 min-w-[180px]">Client or reference
+        <label className="text-xs text-[#4a5568] flex-1 min-w-[180px]">Customer or reference
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Name, email, phone or HGG-…" className="block w-full mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]" />
         </label>
         {activeFilters.length > 0 && <button onClick={clearFilters} className="text-xs text-[#C9A84C] hover:underline pb-2.5">Clear filters</button>}
@@ -2768,7 +2768,7 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
       <div className="flex items-center justify-between mb-6 gap-4 flex-wrap">
         <div>
           <h1 className="serif text-3xl text-[#0B1929]">Shipping Enquiries</h1>
-          <p className="text-[#4a5568] text-sm mt-1">Submitted by clients through “Make an Enquiry” on the website.</p>
+          <p className="text-[#4a5568] text-sm mt-1">Submitted by customers through “Make an Enquiry” on the website.</p>
         </div>
         <div className="flex gap-2 flex-wrap">
           {(["new", "all"] as const).map((f) => (
@@ -2887,7 +2887,7 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
 
                   {e.details.estimate && (
                     <div className="bg-[#0B1929] px-4 py-3 flex items-center justify-between gap-4 flex-wrap">
-                      <span className="text-white/60 text-xs uppercase tracking-wide">Estimate shown to client</span>
+                      <span className="text-white/60 text-xs uppercase tracking-wide">Estimate shown to customer</span>
                       <span className="text-[#C9A84C] mono text-sm">{e.details.estimate}</span>
                     </div>
                   )}
@@ -3055,9 +3055,9 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
               <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-4">Admin Workflow</div>
               <div className="grid md:grid-cols-4 gap-5">
                 {[
-                  ["1. Register", "Fill in client details, cargo, dimensions & quantity. A tracking reference is auto-generated."],
+                  ["1. Register", "Fill in customer details, cargo, dimensions & quantity. A tracking reference is auto-generated."],
                   ["2. Set Rates", "Update shipping rates and invoice add-ons in Rates & Add-ons. Changes show on the website straight away."],
-                  ["3. Share Ref", "Give the tracking reference to the client so they can monitor their shipment online."],
+                  ["3. Share Ref", "Give the tracking reference to the customer so they can monitor their shipment online."],
                   ["4. Update Status", "As the cargo moves, tick off journey steps in All Shipments → Update."],
                 ].map(([t, d]) => (
                   <div key={t as string}>
@@ -3073,7 +3073,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
         {tab === "register" && (
           <>
             <h1 className="serif text-3xl text-[#0B1929] mb-1">Register New Shipment</h1>
-            <p className="text-[#4a5568] text-sm mb-8">Enter client and cargo details. Price is calculated live from the current shipping rates.</p>
+            <p className="text-[#4a5568] text-sm mb-8">Enter customer and cargo details. Price is calculated live from the current shipping rates.</p>
             <div className="bg-white border border-[#d4cbbf] p-8">
               <NewShipmentForm
                 key={fromEnquiry?.id ?? "blank"}

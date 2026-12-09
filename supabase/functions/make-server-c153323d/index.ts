@@ -1396,7 +1396,7 @@ async function sendLoginCodeEmail(email: string, code: string): Promise<{ ok: bo
   if (!apiKey) return { ok: false, error: "RESEND_API_KEY not set" };
   const from = Deno.env.get("MAIL_FROM") || "Hamsy-G Website <onboarding@resend.dev>";
   const html = `<div style="font-family:Arial,sans-serif;max-width:480px">
-<div style="background:#0B1929;color:#C9A84C;padding:16px 20px;font-size:13px;letter-spacing:2px;text-transform:uppercase">Hamsy-G Global Logistics · Client Portal</div>
+<div style="background:#0B1929;color:#C9A84C;padding:16px 20px;font-size:13px;letter-spacing:2px;text-transform:uppercase">Hamsy-G Global Logistics · Customer Portal</div>
 <div style="padding:24px 20px;color:#0B1929;font-size:15px">
 <p>Your sign-in code is:</p>
 <p style="font-size:32px;letter-spacing:8px;font-weight:bold;margin:16px 0">${code}</p>
@@ -2236,7 +2236,7 @@ app.put(`${P}/admin/site-contact`, async (c) => {
 app.post(`${P}/admin/shipments`, async (c) => {
   try {
     const b = await c.req.json().catch(() => ({}));
-    if (!str(b.clientName)) return c.json({ error: "Client name is required" }, 400);
+    if (!str(b.clientName)) return c.json({ error: "Customer name is required" }, 400);
 
     let ref = randomRef();
     for (let i = 0; i < 5 && (await kv.get(shipmentKey(ref))); i++) ref = randomRef();
@@ -2278,7 +2278,7 @@ app.post(`${P}/admin/shipments`, async (c) => {
     // Email the customer unless staff ticked it off.
     const notified = b.notifyClient === false ? null : await sendShipmentUpdateEmail(shipment, "registered");
     await logBy(c, "shipment", ref, "Registered shipment", [
-      `Client: ${shipment.clientName}`, `Route: ${shipment.origin} → ${shipment.destination}`,
+      `Customer: ${shipment.clientName}`, `Route: ${shipment.origin} → ${shipment.destination}`,
       `Service: ${shipment.service}`, `Price: ${fmtNaira(shipment.estimatedPrice)}`,
       ...(shipment.receiveBy ? [`Delivery option: ${RECEIVE_LABEL[shipment.receiveBy]}`] : []),
       ...(shipment.addOns?.length ? [`Extra services: ${shipment.addOns.map((a) => ADDON_LABEL[a]).join(", ")}`] : []),
@@ -2479,7 +2479,7 @@ app.delete(`${P}/admin/shipments/:ref`, async (c) => {
     const gone: Shipment | undefined = await kv.get(shipmentKey(c.req.param("ref")));
     await kv.del(shipmentKey(c.req.param("ref")));
     await deletePod(c.req.param("ref"));
-    await logBy(c, "shipment", c.req.param("ref"), "Deleted shipment", gone ? [`Client: ${gone.clientName}`, `Status was: ${gone.status}`] : []);
+    await logBy(c, "shipment", c.req.param("ref"), "Deleted shipment", gone ? [`Customer: ${gone.clientName}`, `Status was: ${gone.status}`] : []);
     return c.json({ ok: true });
   } catch (e) {
     console.log("DELETE /admin/shipments failed:", e);

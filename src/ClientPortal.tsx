@@ -86,7 +86,7 @@ function ClientLogin({ onSignedIn, startWith = "signin" }: { onSignedIn: () => v
         </>
       ) : (
         <>
-          <h1 className="serif text-3xl text-[#0B1929] mb-2">Client Login</h1>
+          <h1 className="serif text-3xl text-[#0B1929] mb-2">Customer Login</h1>
           <p className="text-[#4a5568] text-sm mb-6">Track all your shipments, view invoices and pay online.</p>
           <div className={`grid ${EMAIL_LOGIN_ENABLED ? "grid-cols-3" : "grid-cols-2"} border border-[#d4cbbf] mb-5 text-sm`}>
             {(EMAIL_LOGIN_ENABLED ? (["password", "phone", "email"] as const) : (["password", "phone"] as const)).map((m) => (
