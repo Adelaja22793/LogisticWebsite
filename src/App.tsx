@@ -28,6 +28,7 @@ async function emailCompany(to: string, type: EnquiryType, data: Record<string, 
   }
   const r = await fetch(`https://formsubmit.co/ajax/${encodeURIComponent(to)}`, {
     method: "POST",
+    keepalive: true, // keeps sending even if the customer leaves the page
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
       ...fields,
@@ -37,7 +38,8 @@ async function emailCompany(to: string, type: EnquiryType, data: Record<string, 
       _captcha: "false",
     }),
   });
-  if (!r.ok) throw new Error(`Email failed (${r.status})`);
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || String(d.success) === "false") throw new Error(d.message || `Email failed (${r.status})`);
 }
 
 /** Saves a website form to the server (admin Enquiries), then emails it to the company Gmail. */
@@ -52,8 +54,8 @@ function useEnquirySubmit(type: EnquiryType) {
       await submitEnquiry(type, { ...data, name: String(data.name ?? ""), email: String(data.email ?? ""), website });
       const c = getSiteContact();
       const to = c.enquiryEmail || c.email;
-      // The enquiry is already saved in admin, so a failed email doesn't stop the customer.
-      if (to) await emailCompany(to, type, data).catch((e) => console.warn("Enquiry email failed:", e));
+      // Sent in the background so the customer isn't kept waiting; the enquiry is already saved in admin.
+      if (to) emailCompany(to.toLowerCase(), type, data).catch((e) => console.warn("Enquiry email failed:", e));
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Sorry, something went wrong. Please try again.");
