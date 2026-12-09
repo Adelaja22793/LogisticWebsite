@@ -78,7 +78,8 @@ import AdminShell, { type IconName, type ShellNavItem } from "./AdminShell";
 import { useSiteContact, setSiteContact, getSiteContact, SOCIALS, socialUrl, activeSocials, type SiteContact } from "./siteContact";
 import SocialLinks from "./SocialLinks";
 import { waNumber, whatsAppLink, whatsAppText } from "./whatsapp";
-import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry, rateForCountry, parsePlace } from "./shippingData";
+import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry, parsePlace } from "./shippingData";
+import { findRateFor } from "./routeFormat";
 
 const STEP_LABELS = [
   "Shipment Received",
@@ -328,7 +329,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
     loadAdminRates()
       .then((r) => {
         setRates(r);
-        setForm((f) => (f.rateId ? f : { ...f, rateId: rateForCountry(r, f.destinationCountry)?.id ?? r[0]?.id ?? "" }));
+        setForm((f) => (f.rateId ? f : { ...f, rateId: r[0]?.id ?? "" }));
       })
       .catch((e) => setSubmitErr(e instanceof Error ? e.message : "Could not load rates."));
     loadFees().then(setFees).catch(() => { /* defaults */ });
@@ -370,6 +371,11 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
   const removePkg = (id: number) => setPkgs((l) => (l.length > 1 ? l.filter((p) => p.id !== id) : l));
   const packages = pkgs.map(toPackage);
 
+  // Pick the route's rate automatically: a city-to-city route if there is one, else the country route.
+  useEffect(() => {
+    const match = findRateFor(rates, { fromCode: form.originCountry, fromCity: form.originCity, toCode: form.destinationCountry, toCity: form.destinationCity });
+    if (match) setForm((f) => (f.rateId === match.id ? f : { ...f, rateId: match.id }));
+  }, [rates, form.originCountry, form.originCity, form.destinationCountry, form.destinationCity]);
   const selectedRate = rates.find((r) => r.id === form.rateId);
   const originCities = getCitiesForCountry(form.originCountry);
   const destinationCities = getCitiesForCountry(form.destinationCountry);
@@ -559,7 +565,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Destination Country *</label>
             <select
               value={form.destinationCountry}
-              onChange={(e) => setForm({ ...form, destinationCountry: e.target.value, destinationCity: "", rateId: rateForCountry(rates, e.target.value)?.id ?? form.rateId })}
+              onChange={(e) => setForm({ ...form, destinationCountry: e.target.value, destinationCity: "" })}
               className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white"
             >
               <option value="" disabled>Select country</option>
@@ -2056,9 +2062,10 @@ function RatesManager() {
 
       {/* Add row */}
       {adding && isBase && (
-        <form onSubmit={handleAdd} className="bg-white border border-[#C9A84C] p-5 mb-5 grid grid-cols-2 md:grid-cols-7 gap-3 items-end">
-          <div className="md:col-span-2">
+        <form onSubmit={handleAdd} className="bg-white border border-[#C9A84C] p-5 mb-5 grid grid-cols-2 md:grid-cols-5 gap-3 items-end">
+          <div className="col-span-2 md:col-span-5 md:max-w-2xl">
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Route</label>
+            <p className="text-xs text-[#4a5568] mb-2">Pick the cities you charge between, or leave a city empty to cover the whole country. A city route is used before the country route.</p>
             <RoutePicker value={newRow.route} onChange={(route) => setNewRow({ ...newRow, route })} />
           </div>
           <div>
@@ -2081,7 +2088,7 @@ function RatesManager() {
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Doorstep (₦/kg)</label>
             <input type="number" step="0.01" value={newRow.door} onChange={(e) => setNewRow({ ...newRow, door: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="0 = free" />
           </div>
-          <div className="md:col-span-7 flex gap-3">
+          <div className="col-span-2 md:col-span-5 flex gap-3">
             <button type="submit" className="btn-gold px-6 py-2.5 text-sm rounded-sm">Add Route</button>
             <button type="button" onClick={() => setAdding(false)} className="btn-outline px-6 py-2.5 text-sm rounded-sm">Cancel</button>
           </div>

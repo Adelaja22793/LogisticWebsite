@@ -1165,8 +1165,12 @@ function findRate(rates: ShippingRate[], country: string): ShippingRate | undefi
   const c = country.trim().toLowerCase();
   const names = new Set([c]);
   for (const aliases of Object.values(COUNTRY_ALIASES)) if (aliases.includes(c)) aliases.forEach((a) => names.add(a));
-  return rates.find((r) => {
-    const dest = (r.route.split(/→|->/).pop() || r.route).trim().toLowerCase();
+  // Routes can be city-to-city ("Lagos, Nigeria → Houston, United States"); prefer country-wide ones here.
+  const sides = (r: ShippingRate) => r.route.split(/→|->/).map((x) => x.trim().toLowerCase());
+  const hasCity = (r: ShippingRate) => sides(r).some((x) => x.includes(","));
+  const ordered = [...rates.filter((r) => !hasCity(r)), ...rates.filter(hasCity)];
+  return ordered.find((r) => {
+    const dest = (sides(r).pop() || "").split(",").pop()!.trim();
     return [...names].some((n) => dest === n || (n.length > 2 && dest.includes(n)));
   });
 }

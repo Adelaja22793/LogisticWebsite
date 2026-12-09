@@ -34,21 +34,6 @@ export function countryName(code: string): string {
   return COUNTRIES.find((c) => c.code === code)?.name ?? code;
 }
 
-const RATE_ALIASES: Record<string, string[]> = {
-  GB: ["uk", "united kingdom", "britain", "england"],
-  US: ["usa", "united states", "america"],
-  AE: ["uae", "united arab emirates", "dubai"],
-};
-
-/** The rate-card row for a destination country, e.g. "Nigeria → UK" for GB. */
-export function rateForCountry<T extends { route: string }>(rates: T[], countryCode: string): T | undefined {
-  const names = [countryName(countryCode).toLowerCase(), ...(RATE_ALIASES[countryCode] ?? [])];
-  return rates.find((r) => {
-    const dest = (r.route.split(/→|->|to/i).pop() || r.route).trim().toLowerCase();
-    return names.some((n) => dest === n || dest.includes(n));
-  });
-}
-
 /** Splits "Ikeja, Nigeria" into a country code and city. Unknown countries keep the text as the city. */
 export function parsePlace(text: string | undefined): { countryCode: string; city: string } | null {
   if (!text?.trim()) return null;

@@ -8,6 +8,7 @@ import ClientPortal, { type LoginMode } from "./ClientPortal";
 import BankTransferBox from "./BankTransferBox";
 import { useInvoiceExtras, useVatPercent, vatLabel, describeExtra, DEFAULT_VAT } from "./invoiceExtras";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
+import { findRateFor } from "./routeFormat";
 import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession, bookShipment } from "./adminStore";
 
 function naira(n: number): string {
@@ -877,19 +878,6 @@ function TrackModal({ onClose, initialRef }: { onClose: () => void; initialRef?:
 }
 
 // Matches a destination country to a row in the public rates table (e.g. "Nigeria → UK").
-const COUNTRY_ALIASES: Record<string, string[]> = {
-  GB: ["uk", "united kingdom", "britain", "england"],
-  US: ["usa", "united states", "america"],
-  AE: ["uae", "united arab emirates", "dubai"],
-};
-function matchRate(rates: ShippingRate[], countryCode: string): ShippingRate | undefined {
-  const names = [countryName(countryCode).toLowerCase(), ...(COUNTRY_ALIASES[countryCode] ?? [])];
-  return rates.find((r) => {
-    const dest = (r.route.split(/→|->|to/i).pop() || r.route).trim().toLowerCase();
-    return names.some((n) => dest === n || dest.includes(n));
-  });
-}
-
 type PackageRow = { id: number; label: string; weight: string; quantity: string; l: string; w: string; h: string };
 const newPackage = (id: number): PackageRow => ({ id, label: "", weight: "", quantity: "1", l: "", w: "", h: "" });
 
@@ -935,7 +923,7 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
   const actualKg = pkgCalc.reduce((n, p) => n + p.actualKg, 0);
   const volKg = pkgCalc.reduce((n, p) => n + p.volKg, 0);
   const chargeableKg = Math.max(actualKg, volKg);
-  const rate = form.originCountry === "NG" ? matchRate(rates, form.destinationCountry) : undefined;
+  const rate = findRateFor(rates, { fromCode: form.originCountry, fromCity: form.originCity, toCode: form.destinationCountry, toCity: form.destinationCity });
   const perKg = rate ? (form.service === "Air Freight" ? rate.air : rate.sea) : 0;
   const belowMin = rate ? chargeableKg > 0 && chargeableKg < rate.minKg : false;
   const billedKg = Math.max(chargeableKg, rate?.minKg ?? 0);
