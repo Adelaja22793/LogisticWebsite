@@ -150,12 +150,45 @@ type Shipment = {
   receiveBy?: ReceiveBy;
   /** Extra services booked with this shipment. */
   addOns?: AddOn[];
+  /** Sender's address (the sender is clientName / clientPhone / clientEmail). */
+  senderAddress?: string;
+  /** Who receives the cargo at the destination. */
+  receiver?: ShipmentReceiver;
+  /** Packaging, insurance and other service charges (₦, before VAT), included in estimatedPrice. */
+  charges?: ShipmentCharge[];
   createdBy?: string;
   updatedBy?: string;
   updatedAt?: string;
 };
 
 type ShipmentCost = { label: string; amount: number };
+type ShipmentReceiver = { name: string; phone: string; email?: string; address: string };
+type ShipmentCharge = { label: string; amount: number };
+
+function sanitizeReceiver(v: any): ShipmentReceiver | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const r = { name: str(v.name, 120), phone: str(v.phone, 50), email: str(v.email, 200).toLowerCase(), address: str(v.address, 300) };
+  if (!r.name && !r.phone && !r.address) return undefined;
+  const { email, ...rest } = r;
+  return email ? r : rest;
+}
+
+function sanitizeCharges(v: unknown): ShipmentCharge[] {
+  if (!Array.isArray(v)) return [];
+  return v.slice(0, 20)
+    .map((x: any) => ({ label: str(x?.label, 120), amount: Math.max(0, Math.round(num(x?.amount) * 100) / 100) }))
+    .filter((x) => x.label && x.amount > 0);
+}
+
+// ─── Packaging & service fees (set by staff in admin → Rates & Add-ons) ───────
+type ServiceFee = { id: string; label: string; amount: number };
+type FeeSettings = { cartonPrice: number; cratePrice: number; insurancePercent: number; insuranceMin: number; services: ServiceFee[] };
+const FEES_KEY = "settings:fees";
+const DEFAULT_FEES: FeeSettings = { cartonPrice: 2000, cratePrice: 2000, insurancePercent: 2, insuranceMin: 0, services: [] };
+async function getFees(): Promise<FeeSettings> {
+  const v = (await kv.get(FEES_KEY)) as Partial<FeeSettings> | undefined;
+  return { ...DEFAULT_FEES, ...(v ?? {}) };
+}
 
 type ReceiveBy = "door" | "pickup";
 type AddOn = "packaging" | "warehousing";
@@ -312,7 +345,7 @@ async function deletePod(ref: string) {
   await kv.del(podKey(ref));
 }
 
-type ShipmentPackage = { label: string; weight: number; quantity: number; dimensions: { l: number; w: number; h: number } };
+type ShipmentPackage = { label: string; weight: number; quantity: number; dimensions: { l: number; w: number; h: number }; weightIsTotal?: boolean };
 
 function sanitizePackages(v: unknown): ShipmentPackage[] {
   if (!Array.isArray(v)) return [];
@@ -321,6 +354,7 @@ function sanitizePackages(v: unknown): ShipmentPackage[] {
     weight: num(p?.weight),
     quantity: Math.max(1, Math.round(num(p?.quantity)) || 1),
     dimensions: { l: num(p?.dimensions?.l), w: num(p?.dimensions?.w), h: num(p?.dimensions?.h) },
+    ...(p?.weightIsTotal === true && { weightIsTotal: true }),
   })).filter((p) => p.weight > 0);
 }
 
@@ -864,6 +898,12 @@ function invoiceTotals(estimatedPrice: number, extras: InvoiceExtra[], defs: Ext
 const sanitizeExtras = (v: unknown, defs: ExtraDef[]): InvoiceExtra[] =>
   Array.isArray(v) ? defs.filter((d) => d.enabled && v.includes(d.id)).map((d) => d.id) : [];
 
+/** Invoice add-ons a shipment already includes from registration (so customers can't be charged twice). */
+const chargedAlready = (s: Shipment): Set<string> => new Set([
+  ...((s.charges ?? []).some((c) => c.label.startsWith("Packaging")) ? ["packaging"] : []),
+  ...((s.charges ?? []).some((c) => c.label.startsWith("Cargo insurance")) ? ["insurance"] : []),
+]);
+
 const paymentKey = (ref: string) => `payment:${ref}`;
 const PAYSTACK = "https://api.paystack.co";
 
@@ -950,7 +990,8 @@ app.post(`${P}/payments/initialize`, async (c) => {
     }
 
     const defs = await getExtras();
-    const extras = sanitizeExtras(b.extras, defs);
+    const blocked = chargedAlready(s);
+    const extras = sanitizeExtras(b.extras, defs).filter((id) => !blocked.has(id));
     const vatPercent = await getVatPercent();
     const { total, lines } = invoiceTotals(s.estimatedPrice, extras, defs, s.vatPercent, vatPercent);
     const reference = `HGGPAY-${Date.now().toString(36).toUpperCase()}-${b64url(crypto.getRandomValues(new Uint8Array(4))).replace(/[-_]/g, "X").toUpperCase()}`;
@@ -2213,6 +2254,9 @@ app.post(`${P}/admin/shipments`, async (c) => {
       estimatedPrice: num(b.estimatedPrice),
       vatPercent: asVat(b.vatPercent) ?? await getVatPercent(),
       ...(num(b.doorCharge) > 0 && { doorCharge: Math.round(num(b.doorCharge) * 100) / 100 }),
+      ...(str(b.senderAddress, 300) && { senderAddress: str(b.senderAddress, 300) }),
+      ...(sanitizeReceiver(b.receiver) && { receiver: sanitizeReceiver(b.receiver) }),
+      ...(sanitizeCharges(b.charges).length > 0 && { charges: sanitizeCharges(b.charges) }),
       createdBy: who(c),
     };
     await kv.set(shipmentKey(ref), shipment);
@@ -2223,6 +2267,8 @@ app.post(`${P}/admin/shipments`, async (c) => {
       `Service: ${shipment.service}`, `Price: ${fmtNaira(shipment.estimatedPrice)}`,
       ...(shipment.receiveBy ? [`Delivery option: ${RECEIVE_LABEL[shipment.receiveBy]}`] : []),
       ...(shipment.addOns?.length ? [`Extra services: ${shipment.addOns.map((a) => ADDON_LABEL[a]).join(", ")}`] : []),
+      ...(shipment.receiver ? [`Receiver: ${shipment.receiver.name}${shipment.receiver.phone ? `, ${shipment.receiver.phone}` : ""}`] : []),
+      ...(shipment.charges ?? []).map((x) => `${x.label}: ${fmtNaira(x.amount)}`),
       ...(notified?.ok ? ["Customer emailed"] : []),
     ]);
     return c.json({ shipment: staffView(c, shipment), notified }, 201);
@@ -2468,6 +2514,43 @@ app.put(`${P}/admin/invoice-extras`, async (c) => {
   } catch (e) {
     console.log("PUT /admin/invoice-extras failed:", e);
     return c.json({ error: "Could not save add-ons" }, 500);
+  }
+});
+
+app.get(`${P}/admin/fees`, async (c) => {
+  try {
+    return c.json({ fees: await getFees() });
+  } catch (e) {
+    console.log("GET /admin/fees failed:", e);
+    return c.json({ error: "Could not load fees" }, 500);
+  }
+});
+
+app.put(`${P}/admin/fees`, async (c) => {
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    const f = b.fees ?? {};
+    const money = (v: unknown) => Math.max(0, Math.round(num(v) * 100) / 100);
+    const pct = num(f.insurancePercent);
+    if (pct < 0 || pct > 100) return c.json({ error: "Insurance must be between 0 and 100%." }, 400);
+    const services: ServiceFee[] = (Array.isArray(f.services) ? f.services : []).slice(0, 30)
+      .map((x: any, i: number) => ({ id: str(x?.id, 40) || `s-${Date.now().toString(36)}-${i}`, label: str(x?.label, 80), amount: money(x?.amount) }))
+      .filter((x: ServiceFee) => x.label);
+    const before = await getFees();
+    const next: FeeSettings = { cartonPrice: money(f.cartonPrice), cratePrice: money(f.cratePrice), insurancePercent: Math.round(pct * 100) / 100, insuranceMin: money(f.insuranceMin), services };
+    await kv.set(FEES_KEY, next);
+    const changes = [
+      ...(before.cartonPrice !== next.cartonPrice ? [changeLine("Carton", fmtNaira(before.cartonPrice), fmtNaira(next.cartonPrice))] : []),
+      ...(before.cratePrice !== next.cratePrice ? [changeLine("Crate", fmtNaira(before.cratePrice), fmtNaira(next.cratePrice))] : []),
+      ...(before.insurancePercent !== next.insurancePercent ? [changeLine("Insurance", `${before.insurancePercent}%`, `${next.insurancePercent}%`)] : []),
+      ...(before.insuranceMin !== next.insuranceMin ? [changeLine("Minimum insurance", fmtNaira(before.insuranceMin), fmtNaira(next.insuranceMin))] : []),
+      ...(JSON.stringify(before.services) !== JSON.stringify(next.services) ? [`Other services: ${next.services.map((x) => `${x.label} ${fmtNaira(x.amount)}`).join(", ") || "none"}`] : []),
+    ];
+    if (changes.length) await logBy(c, "rates", "fees", "Updated packaging & service fees", changes);
+    return c.json({ fees: next });
+  } catch (e) {
+    console.log("PUT /admin/fees failed:", e);
+    return c.json({ error: "Could not save fees" }, 500);
   }
 });
 

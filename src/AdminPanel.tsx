@@ -32,6 +32,10 @@ import {
   ShipmentStep,
   loadRates,
   saveRates,
+  loadFees,
+  DEFAULT_FEES,
+  type FeeSettings,
+  type ShipmentCharge,
   ShippingRate,
   login,
   logout,
@@ -59,6 +63,8 @@ import BackupPanel, { BackupReminder } from "./BackupPanel";
 import ExtrasManager from "./ExtrasManager";
 import { EMAIL_SENDING_ENABLED } from "./emailSettings";
 import CustomersManager from "./CustomersManager";
+import FeesManager from "./FeesManager";
+import CityInput from "./CityInput";
 import RoutePicker from "./RoutePicker";
 import { useVatPercent, vatLabel } from "./invoiceExtras";
 import AdminShell, { type IconName, type ShellNavItem } from "./AdminShell";
@@ -101,14 +107,15 @@ function calcPrice(
   service: "Air Freight" | "Sea Freight",
   rateRow: ShippingRate | undefined,
   vatPercent: number,
-  door = false
+  door = false,
+  extraCharges = 0
 ) {
   const perKg = rateRow ? (service === "Air Freight" ? rateRow.air : rateRow.sea) : 0;
   const t = packageTotals(packages, service);
   const freight = t.chargeableKg * perKg;
   const doorPerKg = door ? rateRow?.door || 0 : 0;
   const doorCharge = Math.round(t.chargeableKg * doorPerKg * 100) / 100;
-  const subtotal = freight + doorCharge;
+  const subtotal = freight + doorCharge + extraCharges;
   const vat = subtotal * vatPercent / 100;
   return {
     vatPercent,
@@ -126,13 +133,16 @@ function calcPrice(
   };
 }
 
-type PkgRow = { id: number; label: string; weight: string; quantity: string; l: string; w: string; h: string };
+// A package row: its total weight and size, and how many pieces (items) are in it. Pieces are only
+// counted, never multiplied by the weight. Rows copied from a website estimate keep "per item" maths.
+type PkgRow = { id: number; label: string; weight: string; quantity: string; l: string; w: string; h: string; perItem?: boolean };
 const newPkgRow = (id: number): PkgRow => ({ id, label: "", weight: "", quantity: "1", l: "", w: "", h: "" });
 const toPackage = (r: PkgRow): ShipmentPackage => ({
   label: r.label.trim(),
   weight: parseFloat(r.weight) || 0,
   quantity: Math.max(1, parseInt(r.quantity) || 1),
   dimensions: { l: parseFloat(r.l) || 0, w: parseFloat(r.w) || 0, h: parseFloat(r.h) || 0 },
+  ...(!r.perItem && { weightIsTotal: true }),
 });
 
 // ─── Login ────────────────────────────────────────────────────────────────────
@@ -207,9 +217,10 @@ function Login({ onLogin }: { onLogin: () => void }) {
 
 // ─── Delivery option & extra services ────────────────────────────────────────
 
-function ServiceOptions({ receiveBy, addOns, onChange }: {
+function ServiceOptions({ receiveBy, addOns, onChange, hideAddOns }: {
   receiveBy: ReceiveBy | undefined; addOns: AddOn[];
   onChange: (v: { receiveBy: ReceiveBy | undefined; addOns: AddOn[] }) => void;
+  hideAddOns?: boolean;
 }) {
   return (
     <div className="grid md:grid-cols-2 gap-4">
@@ -229,7 +240,7 @@ function ServiceOptions({ receiveBy, addOns, onChange }: {
           ))}
         </div>
       </div>
-      <div>
+      {!hideAddOns && <div>
         <div className="text-xs text-[#4a5568] uppercase tracking-wide mb-2">Extra services</div>
         <div className="flex flex-wrap gap-4 pt-2">
           {ADDONS.map((a) => (
@@ -244,7 +255,7 @@ function ServiceOptions({ receiveBy, addOns, onChange }: {
             </label>
           ))}
         </div>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -291,6 +302,7 @@ function pkgRowsFromEnquiry(e: SavedEnquiry): PkgRow[] {
   return list.map((p, i) => ({
     id: i + 1, label: p.label || "", weight: p.weight ? String(p.weight) : "", quantity: String(p.quantity || 1),
     l: p.dimensions?.l ? String(p.dimensions.l) : "", w: p.dimensions?.w ? String(p.dimensions.w) : "", h: p.dimensions?.h ? String(p.dimensions.h) : "",
+    perItem: (p.quantity || 1) > 1,
   }));
 }
 
@@ -310,7 +322,9 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
         setForm((f) => (f.rateId ? f : { ...f, rateId: rateForCountry(r, f.destinationCountry)?.id ?? r[0]?.id ?? "" }));
       })
       .catch((e) => setSubmitErr(e instanceof Error ? e.message : "Could not load rates."));
+    loadFees().then(setFees).catch(() => { /* defaults */ });
   }, []);
+  const [fees, setFees] = useState<FeeSettings>(DEFAULT_FEES);
 
   const blank = {
     clientName: "", clientEmail: "", clientPhone: "",
@@ -327,6 +341,11 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
     addOns: [] as AddOn[],
     estimatedPrice: 0,
     rateId: "",
+    senderAddress: "",
+    rName: "", rPhone: "", rEmail: "", rAddress: "",
+    cartons: "", crates: "",
+    insure: false, declaredValue: "",
+    services: [] as string[],
   };
 
   const [form, setForm] = useState(() => (fromEnquiry ? { ...blank, ...formFromEnquiry(fromEnquiry) } : blank));
@@ -344,7 +363,19 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
   const originCities = getCitiesForCountry(form.originCountry);
   const destinationCities = getCitiesForCountry(form.destinationCountry);
   const vatNow = useVatPercent();
-  const pricing = calcPrice(packages, form.service, selectedRate, vatNow, form.receiveBy === "door");
+  const cartons = Math.max(0, parseInt(form.cartons) || 0);
+  const crates = Math.max(0, parseInt(form.crates) || 0);
+  const declared = Math.max(0, parseFloat(form.declaredValue) || 0);
+  const insuranceAmount = form.insure && declared > 0 ? Math.round(Math.max(declared * fees.insurancePercent / 100, fees.insuranceMin) * 100) / 100 : 0;
+  const naira0 = (n: number) => "₦" + Math.round(n).toLocaleString("en-NG");
+  const charges: ShipmentCharge[] = [
+    ...(cartons > 0 ? [{ label: `Packaging: ${cartons} carton${cartons > 1 ? "s" : ""} × ${naira0(fees.cartonPrice)}`, amount: cartons * fees.cartonPrice }] : []),
+    ...(crates > 0 ? [{ label: `Packaging: ${crates} crate${crates > 1 ? "s" : ""} × ${naira0(fees.cratePrice)}`, amount: crates * fees.cratePrice }] : []),
+    ...(insuranceAmount > 0 ? [{ label: `Cargo insurance (${fees.insurancePercent}% of ${naira0(declared)})`, amount: insuranceAmount }] : []),
+    ...fees.services.filter((x) => form.services.includes(x.id)).map((x) => ({ label: x.label, amount: x.amount })),
+  ].filter((c) => c.amount > 0);
+  const extraTotal = charges.reduce((n, c) => n + c.amount, 0);
+  const pricing = calcPrice(packages, form.service, selectedRate, vatNow, form.receiveBy === "door", extraTotal);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -371,6 +402,9 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
       estimatedPrice: pricing.total,
       vatPercent: pricing.vatPercent,
       ...(pricing.doorCharge > 0 && { doorCharge: pricing.doorCharge }),
+      ...(form.senderAddress.trim() && { senderAddress: form.senderAddress.trim() }),
+      receiver: { name: form.rName.trim(), phone: form.rPhone.trim(), ...(form.rEmail.trim() && { email: form.rEmail.trim() }), address: form.rAddress.trim() },
+      ...(charges.length > 0 && { charges }),
     }, notifyClient);
     setNotified(mail);
     if (fromEnquiry && fromEnquiry.status !== "handled") {
@@ -426,7 +460,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
       )}
       {/* Client */}
       <div>
-        <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3">Client Details</div>
+        <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3">Sender Details</div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Full Name *</label>
@@ -439,6 +473,33 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Phone *</label>
             <input required value={form.clientPhone} onChange={(e) => setForm({ ...form, clientPhone: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="+234 ..." />
+          </div>
+          <div className="md:col-span-3">
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Address *</label>
+            <input required value={form.senderAddress} onChange={(e) => setForm({ ...form, senderAddress: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="House number, street, area, city" />
+          </div>
+        </div>
+      </div>
+
+      {/* Recipient */}
+      <div>
+        <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3">Recipient Details</div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Full Name *</label>
+            <input required value={form.rName} onChange={(e) => setForm({ ...form, rName: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="Recipient full name" />
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Email</label>
+            <input type="email" value={form.rEmail} onChange={(e) => setForm({ ...form, rEmail: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="recipient@email.com" />
+          </div>
+          <div>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Phone *</label>
+            <input required value={form.rPhone} onChange={(e) => setForm({ ...form, rPhone: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="+44 ..." />
+          </div>
+          <div className="md:col-span-3">
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Delivery Address *</label>
+            <input required value={form.rAddress} onChange={(e) => setForm({ ...form, rAddress: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="House number, street, city, postcode / ZIP" />
           </div>
         </div>
       </div>
@@ -461,21 +522,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
           </div>
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Origin City *</label>
-            {originCities ? (
-              <select
-                required
-                value={form.originCity}
-                onChange={(e) => setForm({ ...form, originCity: e.target.value })}
-                className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white"
-              >
-                <option value="" disabled>Select city</option>
-                {originCities.map((city) => (
-                  <option key={city} value={city}>{city}</option>
-                ))}
-              </select>
-            ) : (
-              <input required value={form.originCity} onChange={(e) => setForm({ ...form, originCity: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="Enter city" />
-            )}
+            <CityInput required ariaLabel="Origin city" value={form.originCity} cities={originCities} onChange={(v) => setForm((f) => ({ ...f, originCity: v }))} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="Type 2 letters, e.g. Ik…" />
           </div>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
@@ -483,7 +530,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Destination Country *</label>
             <select
               value={form.destinationCountry}
-              onChange={(e) => setForm({ ...form, destinationCountry: e.target.value, destinationCity: "" })}
+              onChange={(e) => setForm({ ...form, destinationCountry: e.target.value, destinationCity: "", rateId: rateForCountry(rates, e.target.value)?.id ?? form.rateId })}
               className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white"
             >
               <option value="" disabled>Select country</option>
@@ -494,21 +541,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
           </div>
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Destination City *</label>
-            {destinationCities ? (
-              <select
-                required
-                value={form.destinationCity}
-                onChange={(e) => setForm({ ...form, destinationCity: e.target.value })}
-                className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white"
-              >
-                <option value="" disabled>Select city</option>
-                {destinationCities.map((city) => (
-                  <option key={city} value={city}>{city}</option>
-                ))}
-              </select>
-            ) : (
-              <input required value={form.destinationCity} onChange={(e) => setForm({ ...form, destinationCity: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="Enter city" />
-            )}
+            <CityInput required ariaLabel="Destination city" value={form.destinationCity} cities={destinationCities} onChange={(v) => setForm((f) => ({ ...f, destinationCity: v }))} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="Type 2 letters, e.g. Ho…" />
           </div>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -574,15 +607,15 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
               </div>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div>
-                  <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Weight per item (kg) *</label>
-                  <input required type="number" min="0.1" step="0.01" value={p.weight} onChange={(e) => updatePkg(p.id, { weight: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="0.00" />
-                </div>
-                <div>
-                  <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Quantity (pcs) *</label>
+                  <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Pieces (pcs) *</label>
                   <input required type="number" min="1" value={p.quantity} onChange={(e) => updatePkg(p.id, { quantity: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" />
                 </div>
+                <div>
+                  <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">{p.perItem ? "Weight per piece (kg) *" : "Total weight (kg) *"}</label>
+                  <input required type="number" min="0.1" step="0.01" value={p.weight} onChange={(e) => updatePkg(p.id, { weight: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="0.00" />
+                </div>
                 <div className="md:col-span-2 col-span-2">
-                  <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Dimensions — L × W × H (cm)</label>
+                  <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">{p.perItem ? "Size of each piece — L × W × H (cm)" : "Package size — L × W × H (cm)"}</label>
                   <div className="flex gap-2">
                     {(["l", "w", "h"] as const).map((k) => (
                       <input key={k} type="number" min="0" step="0.1" value={p[k]} onChange={(e) => updatePkg(p.id, { [k]: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder={k.toUpperCase()} aria-label={`Package ${i + 1} ${k.toUpperCase()}`} />
@@ -597,7 +630,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
               + Add another package
             </button>
             <span className="text-xs text-[#4a5568] mono">
-              {pkgs.length} type{pkgs.length > 1 ? "s" : ""} · {pricing.pieces} piece{pricing.pieces > 1 ? "s" : ""} · {pricing.actualKg} kg
+              {pkgs.length} package{pkgs.length > 1 ? "s" : ""} · {pricing.pieces} piece{pricing.pieces > 1 ? "s" : ""} · {pricing.actualKg} kg
             </span>
           </div>
         </div>
@@ -613,7 +646,41 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
           />
         </div>
         <div className="mb-4 border border-[#d4cbbf] bg-[#faf7f1] p-4">
-          <ServiceOptions receiveBy={form.receiveBy} addOns={form.addOns} onChange={(v) => setForm({ ...form, ...v })} />
+          <ServiceOptions receiveBy={form.receiveBy} addOns={form.addOns} onChange={(v) => setForm({ ...form, ...v })} hideAddOns />
+        </div>
+        <div className="mb-4 border border-[#d4cbbf] bg-[#faf7f1] p-4 space-y-4">
+          <div className="text-xs text-[#4a5568] uppercase tracking-wide">Packaging, insurance &amp; services</div>
+          <div className="grid md:grid-cols-3 gap-4">
+            <div>
+              <label className="text-xs text-[#4a5568] block mb-1">📦 Cartons <span className="text-[#9a7b2e]">({naira0(fees.cartonPrice)} each)</span></label>
+              <input type="number" min="0" step="1" inputMode="numeric" value={form.cartons} onChange={(e) => setForm({ ...form, cartons: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="0" />
+            </div>
+            <div>
+              <label className="text-xs text-[#4a5568] block mb-1">🪵 Crates <span className="text-[#9a7b2e]">({naira0(fees.cratePrice)} each)</span></label>
+              <input type="number" min="0" step="1" inputMode="numeric" value={form.crates} onChange={(e) => setForm({ ...form, crates: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="0" />
+            </div>
+            <div>
+              <label className="flex items-center gap-2 text-xs text-[#4a5568] mb-1 cursor-pointer">
+                <input type="checkbox" className="w-4 h-4 accent-[#C9A84C]" checked={form.insure} onChange={(e) => setForm({ ...form, insure: e.target.checked })} />
+                🛡 Cargo insurance <span className="text-[#9a7b2e]">({fees.insurancePercent}% of value{fees.insuranceMin > 0 ? `, min ${naira0(fees.insuranceMin)}` : ""})</span>
+              </label>
+              <input type="number" min="0" step="any" inputMode="decimal" disabled={!form.insure} required={form.insure} value={form.declaredValue} onChange={(e) => setForm({ ...form, declaredValue: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white disabled:bg-[#f2efe9] disabled:opacity-60" placeholder="Value of the goods (₦)" aria-label="Value of the goods" />
+            </div>
+          </div>
+          {fees.services.length > 0 && (
+            <div>
+              <div className="text-xs text-[#4a5568] mb-2">Other services</div>
+              <div className="flex flex-wrap gap-x-6 gap-y-2">
+                {fees.services.map((x) => (
+                  <label key={x.id} className="flex items-center gap-2 text-sm text-[#0B1929] cursor-pointer">
+                    <input type="checkbox" className="w-4 h-4 accent-[#C9A84C]" checked={form.services.includes(x.id)}
+                      onChange={(e) => setForm({ ...form, services: e.target.checked ? [...form.services, x.id] : form.services.filter((id) => id !== x.id) })} />
+                    {x.label} <span className="text-[#9a7b2e] text-xs">{naira0(x.amount)}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
         <div className="mb-4">
           <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Batch / Container No. (optional)</label>
@@ -645,6 +712,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
           {[
             ["Freight", fmt(pricing.freight)],
             ...(pricing.doorCharge > 0 ? [[`Doorstep delivery (${fmt(pricing.doorPerKg)}/kg)`, fmt(pricing.doorCharge)]] : []),
+            ...charges.map((c) => [c.label, fmt(c.amount)]),
             [vatLabel(pricing.vatPercent), fmt(pricing.vat)],
           ].map(([l, v]) => (
             <div key={l as string} className="flex justify-between text-sm">
@@ -1358,7 +1426,7 @@ function PrintDocsDialog({ shipment, onClose, initial = "waybill" }: { shipment:
       const saved = localStorage.getItem(RECEIVER_KEY(shipment.ref));
       if (saved) return JSON.parse(saved) as Receiver;
     } catch { /* ignore */ }
-    return { name: "", phone: "", address: "" };
+    return shipment.receiver ? { ...shipment.receiver } : { name: "", phone: "", address: "" };
   });
   const [doc, setDoc] = useState<"waybill" | "labels">(initial);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -1598,7 +1666,7 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
   const chosen = shipments.filter((s) => selected.has(s.ref));
   const printSelectedLabels = () => {
     const list = chosen.map((shipment) => {
-      let receiver: Receiver = { name: "", phone: "", address: "" };
+      let receiver: Receiver = shipment.receiver ? { ...shipment.receiver } : { name: "", phone: "", address: "" };
       try { const v = localStorage.getItem(RECEIVER_KEY(shipment.ref)); if (v) receiver = JSON.parse(v); } catch { /* ignore */ }
       return { shipment, receiver };
     });
@@ -1666,7 +1734,7 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
           <div className="mono text-[#0B1929] text-xs"><div>{t.actualKg.toFixed(1)}kg total</div><div className="text-[#4a5568]">{pk.length} packages · {t.pieces} pcs</div></div>
         ) : (
           <div className="mono text-[#0B1929] text-xs whitespace-nowrap">
-            <div>{pk[0].weight}kg × {pk[0].quantity}</div>
+            <div>{pk[0].weightIsTotal ? `${pk[0].weight}kg · ${pk[0].quantity} pcs` : `${pk[0].weight}kg × ${pk[0].quantity}`}</div>
             {pk[0].dimensions.l > 0 && <div className="text-[#4a5568]">{pk[0].dimensions.l}×{pk[0].dimensions.w}×{pk[0].dimensions.h}cm</div>}
           </div>
         );
@@ -3034,6 +3102,9 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
           <div className="space-y-6">
             <div className="bg-white border border-[#d4cbbf] p-8">
               <RatesManager />
+            </div>
+            <div className="bg-white border border-[#d4cbbf] p-6 sm:p-8">
+              <FeesManager />
             </div>
             <div className="bg-white border border-[#d4cbbf] p-6 sm:p-8">
               <ExtrasManager />

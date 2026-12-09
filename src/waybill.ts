@@ -3,7 +3,7 @@ import { getSiteContact } from "./siteContact";
 import qrcode from "qrcode-generator";
 import { getPackages, packageTotals, type Shipment } from "./adminStore";
 
-export type Receiver = { name: string; phone: string; address: string };
+export type Receiver = { name: string; phone: string; address: string; email?: string };
 
 const esc = (v: unknown) =>
   String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -135,8 +135,8 @@ footer{margin-top:10px;display:flex;justify-content:space-between;font-size:9px;
 </div>
 
 <div class="grid">
-${box("Shipper", line("Name", s.clientName) + line("Phone", s.clientPhone) + line("Email", s.clientEmail) + line("From", s.origin))}
-${box("Receiver", line("Name", receiver.name) + line("Phone", receiver.phone) + line("Address", receiver.address) + line("To", s.destination))}
+${box("Shipper", line("Name", s.clientName) + line("Phone", s.clientPhone) + line("Email", s.clientEmail) + (s.senderAddress ? line("Address", s.senderAddress) : "") + line("From", s.origin))}
+${box("Receiver", line("Name", receiver.name) + line("Phone", receiver.phone) + (receiver.email ? line("Email", receiver.email) : "") + line("Address", receiver.address) + line("To", s.destination))}
 </div>
 
 <div class="grid mt">
@@ -145,15 +145,16 @@ ${box("Weight", line("Pieces", String(t.pieces)) + line("Actual weight", kg(t.ac
 </div>
 
 <section class="box mt"><h3>Packages</h3>
-<table><thead><tr><th>#</th><th>Description</th><th class="r">Qty</th><th class="r">Weight each</th><th>Dimensions (cm)</th><th class="r">Total weight</th></tr></thead><tbody>
-${pk.map((p, i) => `<tr><td>${i + 1}</td><td>${esc(p.label || `Package ${i + 1}`)}</td><td class="r">${p.quantity}</td><td class="r">${esc(kg(p.weight))}</td><td>${p.dimensions?.l ? `${p.dimensions.l} × ${p.dimensions.w} × ${p.dimensions.h}` : "—"}</td><td class="r">${esc(kg(p.weight * p.quantity))}</td></tr>`).join("")}
+<table><thead><tr><th>#</th><th>Description</th><th class="r">Pcs</th><th class="r">Weight each</th><th>Dimensions (cm)</th><th class="r">Total weight</th></tr></thead><tbody>
+${pk.map((p, i) => `<tr><td>${i + 1}</td><td>${esc(p.label || `Package ${i + 1}`)}</td><td class="r">${p.quantity}</td><td class="r">${p.weightIsTotal ? "—" : esc(kg(p.weight))}</td><td>${p.dimensions?.l ? `${p.dimensions.l} × ${p.dimensions.w} × ${p.dimensions.h}` : "—"}</td><td class="r">${esc(kg(p.weightIsTotal ? p.weight : p.weight * p.quantity))}</td></tr>`).join("")}
 <tr class="tot"><td colspan="2">Total</td><td class="r">${t.pieces}</td><td></td><td></td><td class="r">${esc(kg(t.actualKg))}</td></tr>
 </tbody></table>
 <div class="ln mt"><span>Contents</span><b>${esc(s.cargoDesc || "—")}</b></div>
 </section>
 
 <section class="box mt"><h3>Charges</h3>
-<div class="ln"><span>Freight charge</span><b>${esc(naira(paid ? s.payment!.amount : s.estimatedPrice))}</b></div>
+${(s.charges ?? []).map((c) => `<div class="ln"><span>${esc(c.label)}</span><b>${esc(naira(c.amount))}</b></div>`).join("")}
+<div class="ln"><span>${(s.charges ?? []).length ? "Total charge" : "Freight charge"}</span><b>${esc(naira(paid ? s.payment!.amount : s.estimatedPrice))}</b></div>
 <div class="ln"><span>Payment</span><b>${paid
     ? `<span class="stamp paid">PAID</span> &nbsp;${esc(s.payment!.method === "paystack" ? "Online (Paystack)" : "Offline")} · ${esc(day(s.payment!.paidAt))} · Ref ${esc(s.payment!.reference)}`
     : `<span class="stamp unpaid">UNPAID</span>`}</b></div>
@@ -176,7 +177,9 @@ function labelPages(s: Shipment, receiver: Receiver): string {
   const t = packageTotals(pk, s.service);
   const pieces: { label: string; weight: number }[] = [];
   pk.forEach((p, i) => {
-    for (let q = 0; q < Math.max(1, p.quantity || 1); q++) pieces.push({ label: p.label || `Package ${i + 1}`, weight: p.weight });
+    // A package weighed as a whole gets one label; otherwise one label per item.
+    const n = p.weightIsTotal ? 1 : Math.max(1, p.quantity || 1);
+    for (let q = 0; q < n; q++) pieces.push({ label: p.label || `Package ${i + 1}`, weight: p.weight });
   });
   const total = pieces.length;
   const qr = qrSvg(trackUrl(s.ref));

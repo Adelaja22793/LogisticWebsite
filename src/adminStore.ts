@@ -48,7 +48,17 @@ export type Shipment = {
   receiveBy?: ReceiveBy;
   /** Extra services booked with this shipment. */
   addOns?: AddOn[];
+  /** Sender's address (the sender is clientName / clientPhone / clientEmail). */
+  senderAddress?: string;
+  /** Who receives the cargo at the destination. */
+  receiver?: ShipmentReceiver;
+  /** Packaging, insurance and other service charges (₦, before VAT), included in estimatedPrice. */
+  charges?: ShipmentCharge[];
 };
+
+export type ShipmentReceiver = { name: string; phone: string; email?: string; address: string };
+export type ShipmentCharge = { label: string; amount: number };
+export const chargesTotal = (s: Pick<Shipment, "charges">) => (s.charges ?? []).reduce((n, c) => n + (c.amount || 0), 0);
 
 export type ReceiveBy = "door" | "pickup";
 export type AddOn = "packaging" | "warehousing";
@@ -122,8 +132,12 @@ export async function saveInvoiceExtras(extras: ExtraDef[], vatPercent: number):
 
 export type ShipmentPackage = {
   label: string;
-  weight: number; // kg per item
+  /** kg per item, or the package's total kg when weightIsTotal is set. */
+  weight: number;
+  /** Number of items (pieces). */
   quantity: number;
+  /** The weight and dimensions are for the whole package; pieces are only counted, not multiplied. */
+  weightIsTotal?: boolean;
   dimensions: { l: number; w: number; h: number }; // cm per item
 };
 
@@ -139,10 +153,11 @@ export function packageTotals(packages: ShipmentPackage[], service: string) {
   let pieces = 0, actualKg = 0, volKg = 0;
   for (const p of packages) {
     const q = Math.max(1, p.quantity || 1);
+    const times = p.weightIsTotal ? 1 : q;
     pieces += q;
-    actualKg += (p.weight || 0) * q;
+    actualKg += (p.weight || 0) * times;
     const d = p.dimensions || { l: 0, w: 0, h: 0 };
-    volKg += ((d.l * d.w * d.h) / divisor) * q;
+    volKg += ((d.l * d.w * d.h) / divisor) * times;
   }
   return { pieces, actualKg, volKg, chargeableKg: Math.max(actualKg, volKg) };
 }
@@ -150,7 +165,8 @@ export function packageTotals(packages: ShipmentPackage[], service: string) {
 /** Short human text, e.g. "Carton: 2 × 10kg (50×40×30cm)". */
 export function describePackage(p: ShipmentPackage, i: number): string {
   const d = p.dimensions;
-  return `${p.label || `Package ${i + 1}`}: ${p.quantity} × ${p.weight}kg` + (d && d.l && d.w && d.h ? ` (${d.l}×${d.w}×${d.h}cm)` : "");
+  const body = p.weightIsTotal ? `${p.quantity} pcs, ${p.weight}kg` : `${p.quantity} × ${p.weight}kg`;
+  return `${p.label || `Package ${i + 1}`}: ${body}` + (d && d.l && d.w && d.h ? ` (${d.l}×${d.w}×${d.h}cm)` : "");
 }
 
 export type Role = "owner" | "staff";
@@ -411,6 +427,20 @@ export async function deleteShipment(ref: string): Promise<void> {
 export async function saveRates(rates: ShippingRate[]): Promise<ShippingRate[]> {
   return (await request<{ rates: ShippingRate[] }>("/admin/rates", { method: "PUT", body: JSON.stringify({ rates }) }, true))
     .rates;
+}
+
+// ─── Packaging & service fees ─────────────────────────────────────────────────
+
+export type ServiceFee = { id: string; label: string; amount: number };
+export type FeeSettings = { cartonPrice: number; cratePrice: number; insurancePercent: number; insuranceMin: number; services: ServiceFee[] };
+export const DEFAULT_FEES: FeeSettings = { cartonPrice: 2000, cratePrice: 2000, insurancePercent: 2, insuranceMin: 0, services: [] };
+
+export async function loadFees(): Promise<FeeSettings> {
+  return { ...DEFAULT_FEES, ...(await request<{ fees: FeeSettings }>("/admin/fees", {}, true)).fees };
+}
+
+export async function saveFees(fees: FeeSettings): Promise<FeeSettings> {
+  return (await request<{ fees: FeeSettings }>("/admin/fees", { method: "PUT", body: JSON.stringify({ fees }) }, true)).fees;
 }
 
 // ─── Staff accounts (owners only) ─────────────────────────────────────────────

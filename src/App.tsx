@@ -1249,8 +1249,11 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
 
   // Doorstep delivery is part of estimatedPrice; it's shown as its own line.
   const doorCharge = shipment?.doorCharge || 0;
+  // Packaging, insurance and other services are part of estimatedPrice too, each shown as its own line.
+  const charges = (shipment?.charges ?? []).filter((c) => c.amount > 0);
+  const otherCharges = charges.reduce((n, c) => n + c.amount, 0);
   const perKg = shipment && shipment.estimatedPrice > 0 && chargeableKg > 0
-    ? parseFloat(((shipment.estimatedPrice / (1 + (shipment.vatPercent ?? DEFAULT_VAT) / 100) - doorCharge) / chargeableKg).toFixed(4))
+    ? parseFloat(((shipment.estimatedPrice / (1 + (shipment.vatPercent ?? DEFAULT_VAT) / 100) - doorCharge - otherCharges) / chargeableKg).toFixed(4))
     : 0;
 
   // Same maths the server uses to decide the amount charged
@@ -1267,12 +1270,14 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset }: {
   // Add-ons to offer: switched-on ones, or (on a paid invoice) the ones that were paid for.
   const offeredExtras = paid
     ? (paid.extraLines ?? inv.lines).map((l) => ({ id: l.id, title: l.label, sub: `₦${l.amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`, note: "" }))
-    : extraDefs.filter((d) => d.enabled).map((d) => ({ id: d.id, title: d.label, sub: describeExtra(d), note: d.note }));
+    : extraDefs.filter((d) => d.enabled && !(d.id === "packaging" && charges.some((c) => c.label.startsWith("Packaging"))) && !(d.id === "insurance" && charges.some((c) => c.label.startsWith("Cargo insurance"))))
+        .map((d) => ({ id: d.id, title: d.label, sub: describeExtra(d), note: d.note }));
 
   const lineItems: [string, number][] = shipment
     ? [
-        [`${shipment.service} — ${chargeableKg.toFixed(2)}kg × ₦${perKg.toLocaleString("en-NG", { maximumFractionDigits: 2 })}/kg`, freightSubtotal - doorCharge],
+        [`${shipment.service} — ${chargeableKg.toFixed(2)}kg × ₦${perKg.toLocaleString("en-NG", { maximumFractionDigits: 2 })}/kg`, freightSubtotal - doorCharge - otherCharges],
         ...(doorCharge > 0 ? [["Doorstep delivery", doorCharge] as [string, number]] : []),
+        ...charges.map((c) => [c.label, c.amount] as [string, number]),
         ...extraLines.map((l) => [l.label, l.amount] as [string, number]),
         ...(vatPct > 0 ? [[vatLabel(vatPct), vat] as [string, number]] : []),
       ]
