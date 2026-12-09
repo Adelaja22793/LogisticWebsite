@@ -22,8 +22,6 @@ export type SiteContact = {
   youtube: string;
   /** From the server: false when Paystack isn't set up, so the website hides "Pay online". */
   payOnline?: boolean;
-  /** From the server: the company Gmail the admin set for website enquiries. */
-  enquiryEmail?: string;
 };
 
 export const DEFAULT_CONTACT: SiteContact = {
@@ -106,8 +104,7 @@ export function refreshSiteContact(): Promise<void> {
     .then((d) => {
       if (!d) return;
       const payOnline = typeof d.onlinePayments === "boolean" ? d.onlinePayments : undefined;
-      const enquiryEmail = typeof d.enquiryEmail === "string" && d.enquiryEmail ? d.enquiryEmail : undefined;
-      if (d.contact || payOnline !== undefined || enquiryEmail) setSiteContact({ ...current, ...(d.contact ?? {}), payOnline, enquiryEmail });
+      if (d.contact || payOnline !== undefined) setSiteContact({ ...current, ...(d.contact ?? {}), payOnline });
     })
     .catch(() => { /* keep the cached or default details */ });
   return loading;

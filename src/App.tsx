@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import BrandLogo from "./BrandLogo";
-import { useSiteContact, getSiteContact, telHref, activeSocials } from "./siteContact";
+import { useSiteContact, telHref, activeSocials } from "./siteContact";
 import SocialLinks from "./SocialLinks";
 import { waNumber } from "./whatsapp";
 import AdminPanel from "./AdminPanel";
@@ -15,34 +15,7 @@ function naira(n: number): string {
   return "₦" + n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-const ENQUIRY_SUBJECT: Partial<Record<EnquiryType, string>> = { contact: "Enquiry", quote: "Quote Request" };
-const FIELD_LABEL: Record<string, string> = { name: "Name", email: "Email", phone: "Phone", service: "Service", message: "Message", route: "Route", weight: "Weight (kg)", cargo: "Cargo" };
-
-/** Emails the form straight to the company Gmail (FormSubmit, no account or key needed).
- *  Reply-To is the customer, so the company just presses Reply in Gmail. */
-async function emailCompany(to: string, type: EnquiryType, data: Record<string, unknown>) {
-  const name = String(data.name ?? "").trim();
-  const fields: Record<string, string> = {};
-  for (const [k, v] of Object.entries(data)) {
-    if (k !== "website" && String(v ?? "").trim() !== "") fields[FIELD_LABEL[k] ?? k] = String(v).trim();
-  }
-  const r = await fetch(`https://formsubmit.co/ajax/${encodeURIComponent(to)}`, {
-    method: "POST",
-    keepalive: true, // keeps sending even if the customer leaves the page
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({
-      ...fields,
-      _subject: `${ENQUIRY_SUBJECT[type] ?? "Website Enquiry"}${name ? ` from ${name}` : ""} (website)`,
-      _replyto: String(data.email ?? ""),
-      _template: "table",
-      _captcha: "false",
-    }),
-  });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok || String(d.success) === "false") throw new Error(d.message || `Email failed (${r.status})`);
-}
-
-/** Saves a website form to the server (admin Enquiries), then emails it to the company Gmail. */
+/** Submits a website form to the server, which saves it to admin Enquiries and emails it to the company Gmail. */
 function useEnquirySubmit(type: EnquiryType) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -52,10 +25,6 @@ function useEnquirySubmit(type: EnquiryType) {
     setError("");
     try {
       await submitEnquiry(type, { ...data, name: String(data.name ?? ""), email: String(data.email ?? ""), website });
-      const c = getSiteContact();
-      const to = c.enquiryEmail || c.email;
-      // Sent in the background so the customer isn't kept waiting; the enquiry is already saved in admin.
-      if (to) emailCompany(to.toLowerCase(), type, data).catch((e) => console.warn("Enquiry email failed:", e));
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Sorry, something went wrong. Please try again.");

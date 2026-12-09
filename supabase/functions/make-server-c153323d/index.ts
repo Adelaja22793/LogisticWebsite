@@ -682,8 +682,7 @@ const CONTACT_LABELS: Record<keyof SiteContact, string> = {
 app.get(`${P}/site-contact`, async (c) => {
   try {
     // onlinePayments tells the website whether to offer Paystack (it needs PAYSTACK_SECRET_KEY).
-    // enquiryEmail: the company Gmail set in Website Details; the contact form opens the customer's email app addressed to it.
-    return c.json({ contact: (await kv.get(CONTACT_KEY)) ?? null, onlinePayments: !!Deno.env.get("PAYSTACK_SECRET_KEY"), enquiryEmail: await companyEmail() });
+    return c.json({ contact: (await kv.get(CONTACT_KEY)) ?? null, onlinePayments: !!Deno.env.get("PAYSTACK_SECRET_KEY") });
   } catch (e) {
     console.log("GET /site-contact failed:", e);
     return c.json({ error: "Could not load contact details" }, 500);
@@ -769,11 +768,11 @@ const rateLimited = async (ip: string) => (await attempts("form", ip, 10 * 60 * 
 // Emails to customers (sign-in codes, shipment updates) are switched off for now.
 // Set to true to turn them back on (the website has the same switch in src/emailSettings.ts).
 const EMAIL_SENDING_ENABLED = false;
-// Server-sent emails to the company are off: the website opens the customer's own email app addressed to the company Gmail instead.
-const COMPANY_EMAILS_ENABLED = false;
+// Emails to the company: every enquiry, quote request and contact message is emailed to the company Gmail (via Resend).
+const COMPANY_EMAILS_ENABLED = true;
 const EMAIL_OFF = "Email sending is turned off";
 
-// Address website enquiries are emailed to (e.g. the company Gmail).
+// Private address website enquiries are emailed to (e.g. the company Gmail). Never shown on the website.
 const NOTIFY_KEY = "settings:notify-email";
 
 /** Where enquiry emails go: the private enquiry email, else the public company email, else the NOTIFY_EMAIL secret. */
@@ -791,7 +790,7 @@ async function sendEnquiryEmail(e: Enquiry): Promise<{ ok: boolean; error?: stri
   // Lowercased: Resend's test sender compares the recipient to the account email case-sensitively.
   const to = await companyEmail();
   const adminLink = (Deno.env.get("SITE_URL") || "https://hamsygglobal.com/").trim().replace(/\/?$/, "/") + "?admin";
-  const from = Deno.env.get("MAIL_FROM") || "Hamsy-G Website <onboarding@resend.dev>";
+  const from = Deno.env.get("MAIL_FROM") || "Hamsy-G Global Logistics <noreply@hamsygglobal.com>";
   const label = ENQUIRY_LABEL[e.type];
 
   const rows: [string, string][] = [
@@ -873,13 +872,18 @@ app.post(`${P}/enquiries`, async (c) => {
     enquiry.status = "new";
     enquiry.emailed = false;
     await kv.set(enquiryKey(id), enquiry);
-    const mail = await sendEnquiryEmail(enquiry);
-    if (mail.ok) {
-      enquiry.emailed = true;
-      await kv.set(enquiryKey(id), enquiry);
-    } else {
-      console.log("Enquiry email not sent:", mail.error);
-    }
+    const mailJob = sendEnquiryEmail(enquiry).then(async (mail) => {
+      if (mail.ok) {
+        enquiry.emailed = true;
+        await kv.set(enquiryKey(id), enquiry);
+      } else {
+        console.log("Enquiry email not sent:", mail.error);
+      }
+    }).catch((err) => console.log("Enquiry email failed:", err));
+    // Email in the background so the customer sees "sent" straight away.
+    const rt = (globalThis as { EdgeRuntime?: { waitUntil(p: Promise<unknown>): void } }).EdgeRuntime;
+    if (rt?.waitUntil) rt.waitUntil(mailJob);
+    else await mailJob;
     return c.json({ ok: true });
   } catch (e) {
     console.log("POST /enquiries failed:", e);
@@ -1426,7 +1430,7 @@ async function sendLoginCodeEmail(email: string, code: string): Promise<{ ok: bo
   if (!EMAIL_SENDING_ENABLED) return { ok: false, error: EMAIL_OFF };
   const apiKey = Deno.env.get("RESEND_API_KEY");
   if (!apiKey) return { ok: false, error: "RESEND_API_KEY not set" };
-  const from = Deno.env.get("MAIL_FROM") || "Hamsy-G Website <onboarding@resend.dev>";
+  const from = Deno.env.get("MAIL_FROM") || "Hamsy-G Global Logistics <noreply@hamsygglobal.com>";
   const html = `<div style="font-family:Arial,sans-serif;max-width:480px">
 <div style="background:#0B1929;color:#C9A84C;padding:16px 20px;font-size:13px;letter-spacing:2px;text-transform:uppercase">Hamsy-G Global Logistics · Customer Portal</div>
 <div style="padding:24px 20px;color:#0B1929;font-size:15px">
@@ -2187,7 +2191,7 @@ async function sendShipmentUpdateEmail(
   if (!EMAIL_SENDING_ENABLED) return { ok: false, error: EMAIL_OFF };
   const apiKey = Deno.env.get("RESEND_API_KEY");
   if (!apiKey) return { ok: false, error: "RESEND_API_KEY not set" };
-  const from = Deno.env.get("MAIL_FROM") || "Hamsy-G Website <onboarding@resend.dev>";
+  const from = Deno.env.get("MAIL_FROM") || "Hamsy-G Global Logistics <noreply@hamsygglobal.com>";
   const replyTo = (Deno.env.get("NOTIFY_EMAIL") || DEFAULT_NOTIFY_EMAIL).trim();
   const link = trackLink(s.ref);
   const firstName = (s.clientName || "").split(" ")[0] || "there";
