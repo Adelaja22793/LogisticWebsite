@@ -942,6 +942,7 @@ function SiteContactEditor() {
         <div>
           <label className={label}>Email address *</label>
           <input required type="email" value={form.email} onChange={(e) => set("email", e.target.value)} className={input} placeholder="info@hamsygglobal.com" />
+          <p className="text-xs text-[#4a5568] mt-1">📧 Every "Send Enquiry", quote request and price estimate from the website is emailed to this address.</p>
         </div>
         <div>
           <label className={label}>Office address *</label>
