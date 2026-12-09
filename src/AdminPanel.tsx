@@ -306,9 +306,17 @@ function formFromEnquiry(e: SavedEnquiry) {
     clientName: e.name, clientEmail: e.email, clientPhone: e.phone,
     ...(from && { originCountry: from.countryCode, originCity: from.city }),
     ...(to && { destinationCountry: to.countryCode, destinationCity: to.city }),
-    service: (e.details.service === "Sea Freight" ? "Sea Freight" : "Air Freight") as Shipment["service"],
+    service: (e.details.service === "Sea Freight" ? "Sea Freight" : (e.details.service || "").startsWith("Express Courier") ? "Express Courier" : "Air Freight") as Shipment["service"],
+    ...(e.details.courier && COURIERS.includes(e.details.courier) && { courier: e.details.courier }),
     cargoDesc: notes,
     ...servicesFromEnquiry(e),
+    // From a customer booking: pick-up address, receiver, packaging and insurance.
+    ...(e.details.pickup?.startsWith("Please collect from: ") && { senderAddress: e.details.pickup.slice(21) }),
+    ...(e.receiverInfo && { rName: e.receiverInfo.name, rPhone: e.receiverInfo.phone, rEmail: e.receiverInfo.email || "", rAddress: e.receiverInfo.address }),
+    ...(e.details.cartons && { cartons: e.details.cartons }),
+    ...(e.details.crates && { crates: e.details.crates }),
+    ...(e.details.declaredValue && { declaredValue: e.details.declaredValue.replace(/[^\d.]/g, "") }),
+    ...(e.details.insurance && { insure: true }),
   };
 }
 
@@ -318,7 +326,7 @@ function pkgRowsFromEnquiry(e: SavedEnquiry): PkgRow[] {
   return list.map((p, i) => ({
     id: i + 1, label: p.label || "", weight: p.weight ? String(p.weight) : "", quantity: String(p.quantity || 1),
     l: p.dimensions?.l ? String(p.dimensions.l) : "", w: p.dimensions?.w ? String(p.dimensions.w) : "", h: p.dimensions?.h ? String(p.dimensions.h) : "",
-    perItem: (p.quantity || 1) > 1,
+    perItem: !p.weightIsTotal && (p.quantity || 1) > 1,
   }));
 }
 

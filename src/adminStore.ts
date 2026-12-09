@@ -471,6 +471,11 @@ export type ServiceFee = { id: string; label: string; amount: number };
 export type FeeSettings = { cartonPrice: number; cratePrice: number; insurancePercent: number; insuranceMin: number; services: ServiceFee[] };
 export const DEFAULT_FEES: FeeSettings = { cartonPrice: 2000, cratePrice: 2000, insurancePercent: 2, insuranceMin: 0, services: [] };
 
+/** The same prices for the public booking form (no sign-in needed). */
+export async function loadPublicFees(): Promise<FeeSettings> {
+  return { ...DEFAULT_FEES, ...(await request<{ fees: FeeSettings }>("/fees")).fees };
+}
+
 export async function loadFees(): Promise<FeeSettings> {
   return { ...DEFAULT_FEES, ...(await request<{ fees: FeeSettings }>("/admin/fees", {}, true)).fees };
 }
@@ -550,6 +555,7 @@ export type SavedEnquiry = {
   phone: string;
   details: Record<string, string>;
   packageList?: ShipmentPackage[];
+  receiverInfo?: ShipmentReceiver;
   status?: "new" | "handled";
   emailed?: boolean;
   createdAt: string;

@@ -427,6 +427,8 @@ type Enquiry = {
   createdAt: string;
   // Saved shipping enquiries only:
   packageList?: ShipmentPackage[];
+  /** Receiver typed in a customer booking, so staff can register it without retyping. */
+  receiverInfo?: ShipmentReceiver;
   status?: "new" | "handled";
   emailed?: boolean;
   handledBy?: string;
@@ -699,6 +701,16 @@ app.get(`${P}/invoice-extras`, async (c) => {
   }
 });
 
+// Packaging, insurance and service prices, so the website booking form can include them in its estimate.
+app.get(`${P}/fees`, async (c) => {
+  try {
+    return c.json({ fees: await getFees() });
+  } catch (e) {
+    console.log("GET /fees failed:", e);
+    return c.json({ error: "Could not load fees" }, 500);
+  }
+});
+
 app.get(`${P}/rates`, async (c) => {
   try {
     return c.json({ rates: (await getRates()).map(publicRate) });
@@ -753,6 +765,8 @@ const ENQUIRY_FIELDS: Record<EnquiryType, Record<string, string>> = {
     packages: "Packages", totals: "Totals",
     chargeableWeight: "Chargeable weight", estimate: "Website estimate", cargo: "Cargo description", notes: "Additional notes",
     receiveBy: "Delivery option", addOns: "Extra services", receiver: "Receiver",
+    courier: "Courier", pickup: "Collection", cartons: "Cartons", crates: "Crates",
+    declaredValue: "Value of goods", insurance: "Insurance", extraServices: "Other services", agreed: "Prohibited items",
   },
   quote: { service: "Service", route: "Route", weight: "Weight (kg)", cargo: "Cargo description" },
 };
@@ -2036,7 +2050,7 @@ app.post(`${P}/client/book`, async (c) => {
     const eid = `${createdAt.replace(/[-:.TZ]/g, "")}-${b64url(crypto.getRandomValues(new Uint8Array(4)))}`;
     const enquiry: Enquiry = {
       id: eid, type: "enquiry", name, email, phone, details, createdAt,
-      packageList: sanitizePackages(b.packageList), status: "new", emailed: false,
+      packageList: sanitizePackages(b.packageList), ...(receiver && { receiverInfo: receiver }), status: "new", emailed: false,
     };
     await kv.set(enquiryKey(eid), enquiry);
     const mail = await sendEnquiryEmail(enquiry);

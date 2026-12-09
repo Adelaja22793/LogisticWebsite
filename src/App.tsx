@@ -9,7 +9,7 @@ import BankTransferBox from "./BankTransferBox";
 import { useInvoiceExtras, useVatPercent, vatLabel, describeExtra, DEFAULT_VAT } from "./invoiceExtras";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
 import { findRateFor } from "./routeFormat";
-import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession, bookShipment, loadReceivers, ShipmentReceiver, CLIENT_IDLE_MS, markClientActive, clientLastActive, clientIdleSignOut } from "./adminStore";
+import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession, bookShipment, loadReceivers, ShipmentReceiver, loadPublicFees, FeeSettings, DEFAULT_FEES, ratePerKg, COURIERS, ServiceType, ShipmentPackage, CLIENT_IDLE_MS, markClientActive, clientLastActive, clientIdleSignOut } from "./adminStore";
 
 function naira(n: number): string {
   return "₦" + n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -916,8 +916,9 @@ function TrackModal({ onClose, initialRef }: { onClose: () => void; initialRef?:
 }
 
 // Matches a destination country to a row in the public rates table (e.g. "Nigeria → UK").
-type PackageRow = { id: number; label: string; weight: string; quantity: string; l: string; w: string; h: string };
-const newPackage = (id: number): PackageRow => ({ id, label: "", weight: "", quantity: "1", l: "", w: "", h: "" });
+// perItem: the weight and size are for each piece (multiplied by the quantity); otherwise for all pieces together.
+type PackageRow = { id: number; label: string; weight: string; quantity: string; l: string; w: string; h: string; perItem: boolean };
+const newPackage = (id: number): PackageRow => ({ id, label: "", weight: "", quantity: "1", l: "", w: "", h: "", perItem: true });
 
 // Price calculator. Anyone can see an estimate; only customers signed in to an account can book.
 function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; signedIn: boolean; onAccount: (m: LoginMode) => void; prefill?: { name: string; email: string; phone: string } }) {
@@ -931,11 +932,20 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
   const [form, setForm] = useState({
     originCountry: DEFAULT_ORIGIN_COUNTRY, originCity: "Ikeja",
     destinationCountry: "GB", destinationCity: "",
-    service: "Air Freight" as "Air Freight" | "Sea Freight",
+    service: "Air Freight" as ServiceType,
+    courier: "DHL",
     shipDateRaw: "",
     cargo: "",
     receiveBy: "" as "" | "door" | "pickup",
+    // How the cargo reaches us: brought to the office, or collected from the customer.
+    collect: "" as "" | "dropoff" | "collect",
+    pickupAddress: "",
+    cartons: "", crates: "",
+    insure: false, declaredValue: "",
+    services: [] as string[],
   });
+  const [fees, setFees] = useState<FeeSettings>(DEFAULT_FEES);
+  const [agreed, setAgreed] = useState(false);
   const [packages, setPackages] = useState<PackageRow[]>([newPackage(1)]);
   // Receiver: pick from the customer's saved receivers, or type a new one (and optionally save it).
   const [receiver, setReceiver] = useState<ShipmentReceiver>({ name: "", phone: "", email: "", address: "" });
@@ -954,37 +964,56 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
   const addPkg = () => setPackages((list) => (list.length >= 20 ? list : [...list, newPackage(Math.max(...list.map((p) => p.id)) + 1)]));
   const removePkg = (id: number) => setPackages((list) => (list.length > 1 ? list.filter((p) => p.id !== id) : list));
 
-  useEffect(() => { loadRates().then(setRates).catch(() => {}); }, []);
+  useEffect(() => {
+    loadRates().then(setRates).catch(() => {});
+    loadPublicFees().then(setFees).catch(() => {});
+  }, []);
 
   const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
   const originCities = getCitiesForCountry(form.originCountry);
   const destinationCities = getCitiesForCountry(form.destinationCountry);
 
   // Same pricing rules as the staff Register Shipment form, summed across all packages
-  const divisor = form.service === "Air Freight" ? 5000 : 1000;
   const pkgCalc = packages.map((p) => {
     const weight = parseFloat(p.weight) || 0;
     const qty = Math.max(1, parseInt(p.quantity) || 1);
     const l = parseFloat(p.l) || 0, w = parseFloat(p.w) || 0, h = parseFloat(p.h) || 0;
-    return { ...p, weightNum: weight, qty, l, w, h, actualKg: weight * qty, volKg: ((l * w * h) / divisor) * qty };
+    return { ...p, weightNum: weight, qty, l, w, h };
   });
-  const totalPieces = pkgCalc.reduce((n, p) => n + p.qty, 0);
-  const actualKg = pkgCalc.reduce((n, p) => n + p.actualKg, 0);
-  const volKg = pkgCalc.reduce((n, p) => n + p.volKg, 0);
-  const chargeableKg = Math.max(actualKg, volKg);
+  const pkgList: ShipmentPackage[] = pkgCalc.map((p) => ({
+    label: p.label.trim(), weight: p.weightNum, quantity: p.qty, dimensions: { l: p.l, w: p.w, h: p.h },
+    ...(!p.perItem && { weightIsTotal: true }),
+  }));
+  const totals = packageTotals(pkgList, form.service);
+  const { pieces: totalPieces, actualKg, volKg, chargeableKg } = totals;
   const rate = findRateFor(rates, { fromCode: form.originCountry, fromCity: form.originCity, toCode: form.destinationCountry, toCity: form.destinationCity });
-  const perKg = rate ? (form.service === "Air Freight" ? rate.air : rate.sea) : 0;
+  const perKg = ratePerKg(rate, form.service);
   const belowMin = rate ? chargeableKg > 0 && chargeableKg < rate.minKg : false;
   const billedKg = Math.max(chargeableKg, rate?.minKg ?? 0);
   const freight = billedKg * perKg;
   // Doorstep delivery adds the route's per-kg doorstep price (set in admin → Rates).
   const doorPerKg = form.receiveBy === "door" ? rate?.door || 0 : 0;
   const doorCharge = Math.round(billedKg * doorPerKg * 100) / 100;
-  const subtotal = freight + doorCharge;
+  // Packaging, insurance and other services, priced like the staff Register Shipment form.
+  const naira0 = (n: number) => "₦" + Math.round(n).toLocaleString("en-NG");
+  const cartons = Math.max(0, parseInt(form.cartons) || 0);
+  const crates = Math.max(0, parseInt(form.crates) || 0);
+  const declared = Math.max(0, parseFloat(form.declaredValue) || 0);
+  const insuranceAmount = form.insure && declared > 0 ? Math.round(Math.max(declared * fees.insurancePercent / 100, fees.insuranceMin) * 100) / 100 : 0;
+  const pickedServices = fees.services.filter((x) => form.services.includes(x.id));
+  const charges = [
+    ...(cartons > 0 ? [{ label: `${cartons} carton${cartons > 1 ? "s" : ""} × ${naira0(fees.cartonPrice)}`, amount: cartons * fees.cartonPrice }] : []),
+    ...(crates > 0 ? [{ label: `${crates} crate${crates > 1 ? "s" : ""} × ${naira0(fees.cratePrice)}`, amount: crates * fees.cratePrice }] : []),
+    ...(insuranceAmount > 0 ? [{ label: `Insurance (${fees.insurancePercent}% of ${naira0(declared)})`, amount: insuranceAmount }] : []),
+    ...pickedServices.map((x) => ({ label: x.label, amount: x.amount })),
+  ].filter((c) => c.amount > 0);
+  const extraTotal = charges.reduce((n, c) => n + c.amount, 0);
+  const subtotal = freight + doorCharge + extraTotal;
   const vatPercent = useVatPercent();
   const vat = subtotal * vatPercent / 100;
   const total = subtotal + vat;
-  const hasEstimate = rate && chargeableKg > 0;
+  const hasEstimate = !!rate && perKg > 0 && chargeableKg > 0;
+  const serviceText = form.service === "Express Courier" ? `Express Courier (${form.courier})` : form.service;
 
   const handleBook = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1000,24 +1029,33 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
       : "";
     try {
       const who = await bookShipment({
-        service: form.service,
+        service: serviceText,
         origin: `${form.originCity}, ${countryName(form.originCountry)}`,
         destination: `${form.destinationCity}, ${countryName(form.destinationCountry)}`,
         shipDate,
         packages: pkgCalc
           .map((p, i) =>
-            `${i + 1}. ${p.label || "Package"} — ${p.qty} × ${p.weightNum} kg` +
-            (p.l && p.w && p.h ? `, ${p.l} × ${p.w} × ${p.h} cm` : ", no dimensions given")
+            `${i + 1}. ${p.label || "Package"} — ` +
+            (p.perItem ? `${p.qty} × ${p.weightNum} kg` : `${p.qty} pcs, ${p.weightNum} kg in total`) +
+            (p.l && p.w && p.h ? `, ${p.l} × ${p.w} × ${p.h} cm${p.perItem && p.qty > 1 ? " each" : ""}` : ", no dimensions given")
           )
           .join("\n"),
         totals: `${packages.length} package type${packages.length > 1 ? "s" : ""}, ${totalPieces} piece${totalPieces > 1 ? "s" : ""} · actual ${actualKg.toFixed(2)} kg · volumetric ${volKg.toFixed(2)} kg`,
         chargeableWeight: chargeableKg ? `${chargeableKg.toFixed(2)} kg` : "",
-        estimate: hasEstimate ? `${naira(total)} (${rate!.route}, ₦${perKg.toLocaleString("en-NG")}/kg${doorCharge > 0 ? ` + doorstep ₦${doorPerKg.toLocaleString("en-NG")}/kg` : ""}${vatPercent > 0 ? ` incl. ${vatPercent}% VAT` : ""})` : "",
+        estimate: hasEstimate ? `${naira(total)} (${rate!.route}, ₦${perKg.toLocaleString("en-NG")}/kg${doorCharge > 0 ? ` + doorstep ₦${doorPerKg.toLocaleString("en-NG")}/kg` : ""}${extraTotal > 0 ? ` + extras ${naira(extraTotal)}` : ""}${vatPercent > 0 ? ` incl. ${vatPercent}% VAT` : ""})` : "",
         cargo: form.cargo,
         notes: extraNote.trim(),
         receiveBy: form.receiveBy === "door" ? "Doorstep delivery" : form.receiveBy === "pickup" ? "Office pick-up" : "",
-        ...(receiver.name.trim() && { receiverInfo: receiver, saveReceiver: !pickedRcv && saveRcv }),
-        packageList: pkgCalc.map((p) => ({ label: p.label.trim(), weight: p.weightNum, quantity: p.qty, dimensions: { l: p.l, w: p.w, h: p.h } })),
+        ...(form.service === "Express Courier" && { courier: form.courier }),
+        pickup: form.collect === "collect" ? `Please collect from: ${form.pickupAddress.trim()}` : form.collect === "dropoff" ? "Customer will drop it at the office" : "",
+        ...(cartons > 0 && { cartons: String(cartons) }),
+        ...(crates > 0 && { crates: String(crates) }),
+        ...(declared > 0 && { declaredValue: naira0(declared) }),
+        ...(form.insure && declared > 0 && { insurance: `Yes, insure it (${naira0(insuranceAmount)})` }),
+        ...(pickedServices.length > 0 && { extraServices: pickedServices.map((x) => x.label).join(", ") }),
+        agreed: "Customer confirmed the cargo has no prohibited or dangerous goods",
+        ...(receiver.name.trim() && { receiverInfo: { ...receiver, name: receiver.name.trim(), phone: receiver.phone.trim(), email: receiver.email?.trim() || "", address: receiver.address.trim() }, saveReceiver: !pickedRcv && saveRcv }),
+        packageList: pkgList,
       });
       setBooked(who);
     } catch (err) {
@@ -1051,7 +1089,7 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
     );
 
   return (
-    <ModalWrapper onClose={onClose} title="Price Estimate" wide>
+    <ModalWrapper onClose={onClose} title={signedIn ? "Book a Shipment" : "Price Estimate"} wide>
       <form onSubmit={handleBook} className="space-y-6 relative">
         {/* Route */}
         <div>
@@ -1083,10 +1121,19 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <label className={label}>Service *</label>
-              <select value={form.service} onChange={(e) => set({ service: e.target.value as "Air Freight" | "Sea Freight" })} className={`${input} bg-white`}>
-                <option>Air Freight</option>
-                <option>Sea Freight</option>
+              <select value={form.service} onChange={(e) => set({ service: e.target.value as ServiceType })} className={`${input} bg-white`}>
+                <option value="Air Freight">Air Freight</option>
+                <option value="Sea Freight">Sea Freight</option>
+                <option value="Express Courier">Express Courier (DHL, FedEx, UPS)</option>
               </select>
+              {form.service === "Express Courier" && (
+                <div className="mt-2">
+                  <label className={label}>Courier</label>
+                  <select value={form.courier} onChange={(e) => set({ courier: e.target.value })} className={`${input} bg-white`} aria-label="Courier">
+                    {COURIERS.map((c) => <option key={c} value={c}>{c === "Other" ? "Any / no preference" : c}</option>)}
+                  </select>
+                </div>
+              )}
             </div>
             <div>
               <label className={label}>Preferred Shipping Date</label>
@@ -1120,15 +1167,15 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
                 </div>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                   <div>
-                    <label className={label}>Weight per item (kg) *</label>
-                    <input required type="number" min="0.1" step="0.01" value={p.weight} onChange={(e) => updatePkg(p.id, { weight: e.target.value })} className={`${input} bg-white`} placeholder="0.00" />
-                  </div>
-                  <div>
                     <label className={label}>Quantity (pcs) *</label>
                     <input required type="number" min="1" value={p.quantity} onChange={(e) => updatePkg(p.id, { quantity: e.target.value })} className={`${input} bg-white`} />
                   </div>
+                  <div>
+                    <label className={label}>{p.perItem ? "Weight of each (kg) *" : "Total weight (kg) *"}</label>
+                    <input required type="number" min="0.1" step="0.01" value={p.weight} onChange={(e) => updatePkg(p.id, { weight: e.target.value })} className={`${input} bg-white`} placeholder="0.00" />
+                  </div>
                   <div className="col-span-2">
-                    <label className={label}>Dimensions — L × W × H (cm)</label>
+                    <label className={label}>{p.perItem ? "Size of each — L × W × H (cm)" : "Size of the whole lot — L × W × H (cm)"}</label>
                     <div className="flex gap-2">
                       {(["l", "w", "h"] as const).map((k) => (
                         <input key={k} type="number" min="0" step="0.1" value={p[k]} onChange={(e) => updatePkg(p.id, { [k]: e.target.value })} className={`${input} bg-white`} placeholder={k.toUpperCase()} aria-label={`Package ${i + 1} ${k.toUpperCase()}`} />
@@ -1136,6 +1183,17 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
                     </div>
                   </div>
                 </div>
+                {(parseInt(p.quantity) || 1) > 1 && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2 text-xs text-[#4a5568]" role="radiogroup" aria-label={`Package ${i + 1} weight is for`}>
+                    <span>The weight is for:</span>
+                    {([[true, "each piece"], [false, "all pieces together"]] as const).map(([v, t]) => (
+                      <label key={t} className="flex items-center gap-1.5 cursor-pointer">
+                        <input type="radio" className="accent-[#C9A84C]" name={`per-${p.id}`} checked={p.perItem === v} onChange={() => updatePkg(p.id, { perItem: v })} />
+                        {t}
+                      </label>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
             <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -1154,7 +1212,7 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
           <div className="mb-3">
             <label className={label}>How would you like to receive it?</label>
             <div className="grid sm:grid-cols-2 gap-2">
-              {([["door", "🏠 Doorstep delivery", "We deliver to your address"], ["pickup", "🏢 Office pick-up", "Collect from our destination office"]] as const).map(([v, t, d]) => (
+              {([["door", "🏠 Doorstep delivery", "We deliver to the receiver's address"], ["pickup", "🏢 Office pick-up", "Collect from our destination office"]] as const).map(([v, t, d]) => (
                 <button
                   key={v}
                   type="button"
@@ -1170,6 +1228,73 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
                 </button>
               ))}
             </div>
+          </div>
+        </div>
+
+        {/* Collection: how the cargo gets to us */}
+        <div>
+          <div className={section}>Getting the cargo to us</div>
+          <div className="grid sm:grid-cols-2 gap-2">
+            {([["dropoff", "🏢 I'll drop it off", "Bring it to our office"], ["collect", "🚚 Collect it from me", "We pick it up from your address"]] as const).map(([v, t, d]) => (
+              <button
+                key={v}
+                type="button"
+                aria-pressed={form.collect === v}
+                onClick={() => set({ collect: form.collect === v ? "" : v })}
+                className={`text-left px-4 py-3 border rounded-sm ${form.collect === v ? "border-[#C9A84C] bg-[#C9A84C]/10" : "border-[#d4cbbf] bg-white hover:border-[#C9A84C]"}`}
+              >
+                <div className="text-sm text-[#0B1929] font-medium">{t}</div>
+                <div className="text-xs text-[#4a5568]">{d}</div>
+              </button>
+            ))}
+          </div>
+          {form.collect === "collect" && (
+            <div className="mt-3">
+              <label className={label}>Pick-up address *</label>
+              <input required value={form.pickupAddress} onChange={(e) => set({ pickupAddress: e.target.value })} className={input} placeholder="House number, street, area, city" />
+              <p className="text-[11px] text-[#4a5568] mt-1">We'll confirm the pick-up day and any pick-up fee with you.</p>
+            </div>
+          )}
+        </div>
+
+        {/* Packaging, insurance and other services */}
+        <div>
+          <div className={section}>Packaging, insurance &amp; extras</div>
+          <div className="border border-[#d4cbbf] bg-[#faf7f1] p-4 space-y-4">
+            <div className="grid sm:grid-cols-3 gap-3">
+              <div>
+                <label className="text-xs text-[#4a5568] block mb-1">📦 Cartons we supply <span className="text-[#9a7b2e]">({naira0(fees.cartonPrice)} each)</span></label>
+                <input type="number" min="0" step="1" inputMode="numeric" value={form.cartons} onChange={(e) => set({ cartons: e.target.value })} className={`${input} bg-white`} placeholder="0" aria-label="Cartons" />
+              </div>
+              <div>
+                <label className="text-xs text-[#4a5568] block mb-1">🪵 Crates we supply <span className="text-[#9a7b2e]">({naira0(fees.cratePrice)} each)</span></label>
+                <input type="number" min="0" step="1" inputMode="numeric" value={form.crates} onChange={(e) => set({ crates: e.target.value })} className={`${input} bg-white`} placeholder="0" aria-label="Crates" />
+              </div>
+              <div>
+                <label className="text-xs text-[#4a5568] block mb-1">💰 Value of the goods (₦)</label>
+                <input type="number" min="0" step="any" inputMode="decimal" required={form.insure} value={form.declaredValue} onChange={(e) => set({ declaredValue: e.target.value })} className={`${input} bg-white`} placeholder="e.g. 250000" aria-label="Value of the goods" />
+              </div>
+            </div>
+            <label className="flex items-start gap-2 text-sm text-[#0B1929] cursor-pointer">
+              <input type="checkbox" className="w-4 h-4 mt-0.5 accent-[#C9A84C]" checked={form.insure} onChange={(e) => set({ insure: e.target.checked })} />
+              <span>🛡 Insure my cargo <span className="text-[#9a7b2e] text-xs">({fees.insurancePercent}% of the value{fees.insuranceMin > 0 ? `, minimum ${naira0(fees.insuranceMin)}` : ""})</span>
+                {form.insure && !declared && <span className="block text-xs text-red-500">Enter the value of the goods above.</span>}
+              </span>
+            </label>
+            {fees.services.length > 0 && (
+              <div>
+                <div className="text-xs text-[#4a5568] mb-2">Other services</div>
+                <div className="flex flex-wrap gap-x-6 gap-y-2">
+                  {fees.services.map((x) => (
+                    <label key={x.id} className="flex items-center gap-2 text-sm text-[#0B1929] cursor-pointer">
+                      <input type="checkbox" className="w-4 h-4 accent-[#C9A84C]" checked={form.services.includes(x.id)}
+                        onChange={(e) => set({ services: e.target.checked ? [...form.services, x.id] : form.services.filter((id) => id !== x.id) })} />
+                      {x.label} <span className="text-[#9a7b2e] text-xs">{naira0(x.amount)}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1196,16 +1321,20 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
           )}
           <div className="grid sm:grid-cols-2 gap-3">
             <div>
-              <label className={label}>Receiver's full name</label>
-              <input value={receiver.name} onChange={(e) => setRcv({ name: e.target.value })} className={input} placeholder="Who will receive the cargo" />
+              <label className={label}>Receiver's full name *</label>
+              <input required value={receiver.name} onChange={(e) => setRcv({ name: e.target.value })} className={input} placeholder="Who will receive the cargo" />
             </div>
             <div>
-              <label className={label}>Receiver's phone</label>
-              <input type="tel" value={receiver.phone} onChange={(e) => setRcv({ phone: e.target.value })} className={input} placeholder="+44 ..." />
+              <label className={label}>Receiver's phone *</label>
+              <input required type="tel" value={receiver.phone} onChange={(e) => setRcv({ phone: e.target.value })} className={input} placeholder="+44 ..." />
             </div>
-            <div className="sm:col-span-2">
-              <label className={label}>Delivery address</label>
-              <input value={receiver.address} onChange={(e) => setRcv({ address: e.target.value })} className={input} placeholder="House number, street, city, postcode / ZIP" />
+            <div>
+              <label className={label}>Receiver's email</label>
+              <input type="email" value={receiver.email || ""} onChange={(e) => setRcv({ email: e.target.value })} className={input} placeholder="Optional" />
+            </div>
+            <div>
+              <label className={label}>Delivery address{form.receiveBy === "door" ? " *" : ""}</label>
+              <input required={form.receiveBy === "door"} value={receiver.address} onChange={(e) => setRcv({ address: e.target.value })} className={input} placeholder="House number, street, city, postcode / ZIP" />
             </div>
           </div>
           {signedIn && !pickedRcv && receiver.name.trim() && (
@@ -1236,6 +1365,7 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
             <div className="border-t border-white/10 pt-4 space-y-1.5">
               <div className="flex justify-between text-sm"><span className="text-white/50">Freight</span><span className="text-white mono">{naira(freight)}</span></div>
               {doorCharge > 0 && <div className="flex justify-between text-sm"><span className="text-white/50">Doorstep delivery ({naira(doorPerKg)}/kg)</span><span className="text-white mono">{naira(doorCharge)}</span></div>}
+              {charges.map((c) => <div key={c.label} className="flex justify-between text-sm"><span className="text-white/50">{c.label}</span><span className="text-white mono">{naira(c.amount)}</span></div>)}
               <div className="flex justify-between text-sm"><span className="text-white/50">{vatLabel(vatPercent)}</span><span className="text-white mono">{naira(vat)}</span></div>
               <div className="flex justify-between text-base font-bold pt-2 border-t border-white/10">
                 <span className="text-white">Estimated Total</span>
@@ -1248,11 +1378,13 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
           ) : (
             <p className="text-white/40 text-xs border-t border-white/10 pt-4">
               {!rate
-                ? "We don't have a listed rate for this route yet — contact us for a custom quote."
-                : "Enter package weights to see an estimate."}
+                ? "We don't have a listed rate for this route yet. We'll send you a custom quote."
+                : !perKg
+                  ? `We don't list a ${form.service === "Express Courier" ? "courier" : form.service.toLowerCase()} price for this route yet. We'll send you a custom quote.`
+                  : "Enter package weights to see an estimate."}
             </p>
           )}
-          <p className="text-white/30 text-[11px] mt-3">Indicative only. Excludes duties, taxes, destination charges and packaging. {signedIn ? "Your confirmed price comes when you book." : "Contact us to confirm your quote."}</p>
+          <p className="text-white/30 text-[11px] mt-3">Indicative only. Excludes duties, taxes and destination charges. {signedIn ? "Your confirmed price comes when you book." : "Contact us to confirm your quote."}</p>
         </div>
 
         {!signedIn ? null : !confirming ? (
@@ -1263,6 +1395,10 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
             <p className="text-sm text-[#4a5568] mb-3">We'll use the name and phone number on your account. You can change them under Profile.</p>
             <label className={label}>Anything else we should know?</label>
             <textarea rows={2} value={extraNote} onChange={(e) => setExtraNote(e.target.value)} className={`${input} resize-none mb-4`} placeholder="Special handling, when you can drop off the cargo, etc." />
+            <label className="flex items-start gap-2 text-sm text-[#0B1929] mb-4 cursor-pointer border border-[#d4cbbf] bg-[#faf7f1] p-3">
+              <input type="checkbox" required className="w-4 h-4 mt-0.5 accent-[#C9A84C] flex-shrink-0" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
+              <span>I confirm my cargo has <strong>no prohibited or dangerous goods</strong>, such as weapons, drugs, explosives, flammable liquids, gas cylinders, fake goods, cash or live animals, and that the description above is true.</span>
+            </label>
             {bookErr && <p className="text-red-500 text-sm mb-3">{bookErr}</p>}
             <button type="submit" disabled={sending} className="w-full btn-gold py-3 text-sm rounded-sm font-semibold disabled:opacity-60">{sending ? "Sending…" : "Send Booking"}</button>
             <p className="text-[11px] text-[#4a5568] mt-2 text-center">Nothing is charged now. You'll pay on your invoice once we've registered the shipment.</p>
