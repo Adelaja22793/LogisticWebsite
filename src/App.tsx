@@ -293,8 +293,8 @@ function Hero({ onModal, onNav, signedIn }: { onModal: (m: Modal) => void; onNav
           </p>
 
           <div className="flex flex-wrap gap-4">
-            <button onClick={() => onModal("enquiry")} className="btn-gold px-8 py-3.5 rounded-sm text-sm">
-              {signedIn ? "Get a Price & Book" : "Get a Price"}
+            <button onClick={() => (signedIn ? onModal("enquiry") : onNav("contact"))} className="btn-gold px-8 py-3.5 rounded-sm text-sm">
+              {signedIn ? "Get a Price & Book" : "Get a Quote"}
             </button>
             <button onClick={() => onModal("track")} className="btn-outline px-8 py-3.5 rounded-sm text-sm">
               Track Shipment
