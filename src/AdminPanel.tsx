@@ -68,7 +68,8 @@ import CityInput from "./CityInput";
 import RoutePicker from "./RoutePicker";
 import { useVatPercent, vatLabel } from "./invoiceExtras";
 import AdminShell, { type IconName, type ShellNavItem } from "./AdminShell";
-import { useSiteContact, setSiteContact, getSiteContact, type SiteContact } from "./siteContact";
+import { useSiteContact, setSiteContact, getSiteContact, SOCIALS, socialUrl, activeSocials, type SiteContact } from "./siteContact";
+import SocialLinks from "./SocialLinks";
 import { waNumber, whatsAppLink, whatsAppText } from "./whatsapp";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry, rateForCountry, parsePlace } from "./shippingData";
 
@@ -849,6 +850,7 @@ function SiteContactEditor() {
   const input = "w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white focus:outline-none focus:border-[#C9A84C]";
   const label = "text-xs text-[#4a5568] uppercase tracking-wide block mb-1";
   const wa = waNumber(form.whatsapp);
+  const badSocial = SOCIALS.some((so) => !!(form[so.key] ?? "").trim() && !socialUrl(so.key, form[so.key]));
   return (
     <div className="grid lg:grid-cols-[1fr_320px] gap-6">
       <form onSubmit={save} className="bg-white border border-[#d4cbbf] p-8 space-y-5">
@@ -898,8 +900,25 @@ function SiteContactEditor() {
             <input value={form.accountName} onChange={(e) => set("accountName", e.target.value)} className={input} placeholder="As it appears on the account" />
           </div>
         </div>
+        <div className="border-t border-[#d4cbbf] pt-5">
+          <div className="text-sm text-[#0B1929] font-medium">Social media</div>
+          <p className="text-xs text-[#4a5568] mt-0.5 mb-3">Paste the link to each page, or just the @handle. Icons show in the website footer and contact section. Leave empty to hide one.</p>
+          <div className="grid sm:grid-cols-2 gap-4">
+            {SOCIALS.map((so) => {
+              const v = form[so.key] ?? "";
+              const bad = !!v.trim() && !socialUrl(so.key, v);
+              return (
+                <div key={so.key}>
+                  <label className={label}>{so.label}</label>
+                  <input value={v} onChange={(e) => set(so.key, e.target.value)} className={input} placeholder={so.placeholder} />
+                  {bad && <p className="text-xs text-red-500 mt-1">Paste the full page link or just the @handle.</p>}
+                </div>
+              );
+            })}
+          </div>
+        </div>
         {msg && <p className={`text-sm ${msg.ok ? "text-green-700" : "text-red-500"}`}>{msg.ok ? "✓ " : ""}{msg.text}</p>}
-        <button type="submit" disabled={saving || !touched || (!!form.whatsapp.trim() && !wa)} className="btn-gold px-6 py-3 text-sm rounded-sm font-semibold disabled:opacity-50">
+        <button type="submit" disabled={saving || !touched || (!!form.whatsapp.trim() && !wa) || badSocial} className="btn-gold px-6 py-3 text-sm rounded-sm font-semibold disabled:opacity-50">
           {saving ? "Saving…" : "Save Details"}
         </button>
       </form>
@@ -912,6 +931,12 @@ function SiteContactEditor() {
           <div className="whitespace-pre-line">{form.address || "—"}</div>
           {form.hours && <div className="text-[#C9A84C] text-xs mt-4">{form.hours}</div>}
         </div>
+        {activeSocials(form).length > 0 && (
+          <div className="mt-5">
+            <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-3">Follow Us</div>
+            <SocialLinks contact={form} />
+          </div>
+        )}
         {form.accountNumber && (
           <div className="mt-6 pt-4 border-t border-white/10 text-sm text-white/70 space-y-1">
             <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-2">On invoices</div>

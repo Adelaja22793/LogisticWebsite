@@ -13,6 +13,13 @@ export type SiteContact = {
   bankName: string;
   accountName: string;
   accountNumber: string;
+  /** Social media accounts: a full link or just the @handle. Empty ones are hidden. */
+  facebook: string;
+  instagram: string;
+  x: string;
+  tiktok: string;
+  linkedin: string;
+  youtube: string;
   /** From the server: false when Paystack isn't set up, so the website hides "Pay online". */
   payOnline?: boolean;
 };
@@ -26,7 +33,46 @@ export const DEFAULT_CONTACT: SiteContact = {
   bankName: "",
   accountName: "",
   accountNumber: "",
+  facebook: "",
+  instagram: "",
+  x: "",
+  tiktok: "",
+  linkedin: "",
+  youtube: "",
 };
+
+export type SocialKey = "facebook" | "instagram" | "x" | "tiktok" | "linkedin" | "youtube";
+
+export const SOCIALS: { key: SocialKey; label: string; base: string; placeholder: string }[] = [
+  { key: "facebook", label: "Facebook", base: "https://facebook.com/", placeholder: "facebook.com/yourpage or yourpage" },
+  { key: "instagram", label: "Instagram", base: "https://instagram.com/", placeholder: "@yourhandle" },
+  { key: "x", label: "X (Twitter)", base: "https://x.com/", placeholder: "@yourhandle" },
+  { key: "tiktok", label: "TikTok", base: "https://www.tiktok.com/@", placeholder: "@yourhandle" },
+  { key: "linkedin", label: "LinkedIn", base: "https://www.linkedin.com/company/", placeholder: "linkedin.com/company/yourcompany" },
+  { key: "youtube", label: "YouTube", base: "https://www.youtube.com/@", placeholder: "@yourchannel" },
+];
+
+/** Turns what staff typed (a link, a web address or an @handle) into a safe https link, or "" if it can't. */
+export function socialUrl(key: SocialKey, value: string | undefined): string {
+  const v = (value ?? "").trim();
+  if (!v) return "";
+  const s = SOCIALS.find((x) => x.key === key)!;
+  let url: URL;
+  try {
+    if (/^https?:\/\//i.test(v)) url = new URL(v);
+    else if (/^(www\.)?[a-z0-9-]+\.[a-z]{2,}\//i.test(v)) url = new URL("https://" + v);
+    else {
+      const handle = v.replace(/^@/, "");
+      if (!/^[\w.\-]{1,100}$/.test(handle)) return "";
+      url = new URL(s.base + handle);
+    }
+  } catch { return ""; }
+  return url.protocol === "https:" || url.protocol === "http:" ? url.href : "";
+}
+
+/** The accounts that are filled in, in display order. */
+export const activeSocials = (c: SiteContact) =>
+  SOCIALS.map((s) => ({ ...s, url: socialUrl(s.key, c[s.key]) })).filter((s) => s.url);
 
 const CACHE_KEY = "hgg_site_contact";
 const BASE = `https://${projectId}.supabase.co/functions/v1/make-server-c153323d`;

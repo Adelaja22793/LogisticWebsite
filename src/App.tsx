@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import BrandLogo from "./BrandLogo";
-import { useSiteContact, telHref } from "./siteContact";
+import { useSiteContact, telHref, activeSocials } from "./siteContact";
+import SocialLinks from "./SocialLinks";
 import { waNumber } from "./whatsapp";
 import AdminPanel from "./AdminPanel";
 import ClientPortal, { type LoginMode } from "./ClientPortal";
@@ -53,7 +54,7 @@ type NavPage = "home" | "services" | "rates" | "how" | "about" | "contact" | "po
 
 // ─── Data ─────────────────────────────────────────────────────────────────────
 
-type Service = { icon: string; title: string; desc: string; detail: string; options?: { icon: string; title: string; desc: string }[]; wide?: boolean };
+type Service = { icon: string; title: string; desc: string; detail: string; options?: { icon: string; title: string; desc: string }[]; wide?: boolean; full?: boolean };
 
 const SERVICES: Service[] = [
   {
@@ -81,11 +82,23 @@ const SERVICES: Service[] = [
     detail: "Climate-controlled, 24/7 monitored storage with real-time inventory access and flexible retrieval schedules.",
   },
   {
+    icon: "📥",
+    title: "Importation",
+    desc: "We bring your goods into Nigeria from the UK, USA, China and beyond, and take care of everything on arrival.",
+    detail: "Send your goods to our overseas office. We consolidate, ship by air or sea, clear customs, pay duties on your behalf, and hand over at your door or our office.",
+    wide: true,
+    options: [
+      { icon: "🛒", title: "Shop & ship", desc: "Buy from any store abroad and have it delivered to our UK, USA or China office for shipping to Nigeria." },
+      { icon: "🛃", title: "Customs & duties", desc: "We clear your goods at the Nigerian port or airport and settle import duties, with all paperwork handled." },
+    ],
+  },
+  {
     icon: "🚚",
     title: "Doorstep Delivery",
     desc: "Once your cargo clears at the destination, choose how you receive it: delivered to your door, or collected from our office.",
     detail: "Either way, our destination office calls you to arrange it, and you can follow every step with your tracking number.",
     wide: true,
+    full: true,
     options: [
       { icon: "🏠", title: "Delivery to your door", desc: "Final-mile delivery to your address, with proof of delivery and live tracking." },
       { icon: "🏢", title: "Office pick-up", desc: "Collect from our destination office Mon–Sat. Bring your tracking number and a valid ID." },
@@ -435,7 +448,7 @@ function ServicesSection({ showHeading = true }: { showHeading?: boolean }) {
           {SERVICES.map((s, i) => (
             <div
               key={s.title}
-              className={`service-card bg-white border border-[#d4cbbf] p-8 cursor-pointer ${s.wide ? "md:col-span-2" : ""}`}
+              className={`service-card bg-white border border-[#d4cbbf] p-8 cursor-pointer ${s.wide ? "md:col-span-2" : ""} ${s.full ? "lg:col-span-3" : ""}`}
               onClick={() => setActive(active === i ? null : i)}
             >
               <div className="text-4xl mb-5">{s.icon}</div>
@@ -666,6 +679,13 @@ function ContactSection({ onModal }: { onModal: (m: Modal) => void }) {
             ))}
           </div>
 
+          {activeSocials(contact).length > 0 && (
+            <div className="mb-10">
+              <div className="text-xs text-[#4a5568] tracking-wide uppercase mb-3">Follow Us</div>
+              <SocialLinks contact={contact} tone="light" />
+            </div>
+          )}
+
           {/* Quick actions */}
           <div className="border-t border-[#d4cbbf] pt-8 space-y-3">
             <button onClick={() => onModal("invoice")} className="w-full border border-[#0B1929] text-[#0B1929] py-3 text-sm font-medium tracking-wide hover:bg-[#0B1929] hover:text-white transition-colors">
@@ -732,6 +752,7 @@ function ContactSection({ onModal }: { onModal: (m: Modal) => void }) {
                   <select value={form.service} onChange={(e) => setForm({ ...form, service: e.target.value })} className="w-full px-4 py-3 border border-[#d4cbbf] text-sm bg-white rounded-sm text-[#0B1929]">
                     <option>International Air Freight</option>
                     <option>International Sea Freight</option>
+                    <option>Importation</option>
                     <option>Cargo Packaging</option>
                     <option>Cargo Warehousing</option>
                     <option>Doorstep Delivery</option>
@@ -800,6 +821,12 @@ function Footer({ onNav, onAdmin }: { onNav: (p: NavPage) => void; onAdmin?: () 
               <div className="whitespace-pre-line">{contact.address}</div>
               {contact.hours && <div className="text-[#C9A84C] text-xs mt-4">{contact.hours}</div>}
             </div>
+            {activeSocials(contact).length > 0 && (
+              <div className="mt-6">
+                <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-3">Follow Us</div>
+                <SocialLinks contact={contact} />
+              </div>
+            )}
           </div>
         </div>
         <div className="pt-8 flex flex-wrap items-center justify-between gap-4">
@@ -1828,7 +1855,6 @@ function PageContent({ page, onModal, onNav, clientSignedIn }: { page: NavPage; 
     <>
       <Hero signedIn={clientSignedIn} onModal={onModal} onNav={onNav} />
       <ServicesSection />
-      <RatesSection onModal={onModal} />
       <HowItWorksSection />
       <AboutSection />
       <ContactSection onModal={onModal} />

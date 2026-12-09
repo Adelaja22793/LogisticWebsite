@@ -650,10 +650,13 @@ type SiteContact = {
   phone: string; whatsapp: string; email: string; address: string; hours: string;
   // Bank account customers can pay into by transfer (all optional).
   bankName: string; accountName: string; accountNumber: string;
+  // Social media accounts: a link or an @handle (all optional).
+  facebook: string; instagram: string; x: string; tiktok: string; linkedin: string; youtube: string;
 };
 const CONTACT_LABELS: Record<keyof SiteContact, string> = {
   phone: "Phone", whatsapp: "WhatsApp", email: "Email", address: "Address", hours: "Opening hours",
   bankName: "Bank", accountName: "Account name", accountNumber: "Account number",
+  facebook: "Facebook", instagram: "Instagram", x: "X (Twitter)", tiktok: "TikTok", linkedin: "LinkedIn", youtube: "YouTube",
 };
 
 app.get(`${P}/site-contact`, async (c) => {
@@ -1072,7 +1075,7 @@ const DEFAULT_CHAT_MODEL = "claude-haiku-4-5-20251001";
 const CHAT_SYSTEM = `You are the friendly virtual assistant on the website of Hamsy-G Global Logistics LTD, a freight and forwarding company based in Lagos, Nigeria.
 
 About the company:
-- Services: International Air Freight, International Sea Freight (FCL and LCL), Cargo Packaging, Cargo Warehousing, Doorstep Delivery at destination, Office Pick-Up at destination offices.
+- Services: International Air Freight, International Sea Freight (FCL and LCL), Importation into Nigeria from the UK, USA, China and elsewhere (customs clearance and duties handled), Cargo Packaging, Cargo Warehousing, Doorstep Delivery at destination, Office Pick-Up at destination offices.
 - Process: 1) Make an enquiry, 2) Drop off cargo at our Lagos warehouse (we inspect, weigh and package), 3) We handle documentation (NDLEA clearance, export docs, manifests), 4) In transit with online tracking, 5) Destination clearance by our broker, 6) Doorstep delivery or office pick-up.
 - Contact: info@hamsygglobal.com · Office: Lagos, Nigeria · Hours: Mon–Sat, 8am–6pm WAT.
 - Pricing: per kg, based on chargeable weight = the greater of actual weight and volumetric weight (L×W×H in cm ÷ 5000 for air, ÷ 1000 for sea), plus VAT (estimate_price gives the current rate). Rates exclude duties, taxes, destination charges and packaging. A minimum weight applies per route.
@@ -2196,7 +2199,19 @@ app.put(`${P}/admin/site-contact`, async (c) => {
       bankName: str(b.bankName, 80),
       accountName: str(b.accountName, 120),
       accountNumber: str(b.accountNumber, 20).replace(/\s/g, ""),
+      facebook: str(b.facebook, 200),
+      instagram: str(b.instagram, 200),
+      x: str(b.x, 200),
+      tiktok: str(b.tiktok, 200),
+      linkedin: str(b.linkedin, 200),
+      youtube: str(b.youtube, 200),
     };
+    for (const k of ["facebook", "instagram", "x", "tiktok", "linkedin", "youtube"] as const) {
+      const v = next[k];
+      if (v && (/\s/.test(v) || (/^[a-z][a-z0-9+.-]*:/i.test(v) && !/^https?:\/\//i.test(v)))) {
+        return c.json({ error: `The ${CONTACT_LABELS[k]} link doesn't look right. Paste the full page link or just the @handle.` }, 400);
+      }
+    }
     const anyBank = next.bankName || next.accountName || next.accountNumber;
     if (anyBank && !(next.bankName && next.accountName && next.accountNumber)) {
       return c.json({ error: "Please fill in the bank name, account name and account number, or leave all three empty" }, 400);
