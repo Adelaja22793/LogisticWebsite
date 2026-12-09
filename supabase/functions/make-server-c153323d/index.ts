@@ -1800,6 +1800,32 @@ function publicCustomer(digits: string, a: ClientAccount, shipments = 0) {
   };
 }
 
+// Any staff member: find a customer's online account while registering a walk-in shipment.
+// Matches phone digits, name or email; returns only what the Register Shipment form needs.
+app.get(`${P}/admin/customer-lookup`, async (c) => {
+  try {
+    const q = str(c.req.query("q"), 100).toLowerCase();
+    const qDigits = waNumber(q) || q.replace(/\D/g, "");
+    if (q.length < 2) return c.json({ customers: [] });
+    const rows = await kv.pages("clientaccount:", "key, value");
+    const hits = rows
+      .map((r: any) => ({ digits: String(r.key).slice("clientaccount:".length), acc: r.value as ClientAccount }))
+      .filter(({ digits, acc }) =>
+        (qDigits.length >= 4 && digits.includes(qDigits.replace(/^0/, ""))) ||
+        (/[a-z@]/.test(q) && (acc.name.toLowerCase().includes(q) || (acc.email || "").toLowerCase().includes(q))))
+      .slice(0, 8);
+    const customers = await Promise.all(hits.map(async ({ digits, acc }) => {
+      const prof = (await kv.get(profileKey(`tel:${digits}`))) as ClientProfile | undefined;
+      const address = [prof?.address, prof?.city].filter(Boolean).join(", ");
+      return { phone: acc.phone, digits, name: acc.name, email: acc.email || "", address, suspended: !!acc.suspended };
+    }));
+    return c.json({ customers });
+  } catch (e) {
+    console.log("GET /admin/customer-lookup failed:", e);
+    return c.json({ error: "Could not search customer accounts" }, 500);
+  }
+});
+
 app.get(`${P}/admin/customers`, async (c) => {
   try {
     const [accounts, phones] = await Promise.all([

@@ -32,6 +32,8 @@ import {
   ShipmentStep,
   loadAdminRates,
   ratePerKg,
+  lookupCustomers,
+  type CustomerMatch,
   SERVICE_TYPES,
   COURIERS,
   CUSTOMER_TYPES,
@@ -80,6 +82,7 @@ import SocialLinks from "./SocialLinks";
 import { waNumber, whatsAppLink, whatsAppText } from "./whatsapp";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry, parsePlace } from "./shippingData";
 import { findRateFor } from "./routeFormat";
+import CustomerFinder from "./CustomerFinder";
 
 const STEP_LABELS = [
   "Shipment Received",
@@ -364,6 +367,21 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
   const [done, setDone] = useState<Shipment | null>(null);
   const [notifyClient, setNotifyClient] = useState(EMAIL_SENDING_ENABLED);
   const [notified, setNotified] = useState<NotifyResult>(null);
+  // The customer's online account for the sender phone: undefined = not checked, null = none.
+  const [account, setAccount] = useState<CustomerMatch | null | undefined>(undefined);
+  useEffect(() => {
+    const digits = waNumber(form.clientPhone);
+    if (!digits) { setAccount(undefined); return; }
+    if (account && account.digits === digits) return;
+    let live = true;
+    const t = setTimeout(() => {
+      lookupCustomers(digits)
+        .then((list) => { if (live) setAccount(list.find((c) => c.digits === digits) ?? null); })
+        .catch(() => { if (live) setAccount(undefined); });
+    }, 400);
+    return () => { live = false; clearTimeout(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.clientPhone]);
   const [printDoc, setPrintDoc] = useState<"waybill" | "labels" | null>(null);
   const [pkgs, setPkgs] = useState<PkgRow[]>(() => (fromEnquiry ? pkgRowsFromEnquiry(fromEnquiry) : [newPkgRow(1)]));
   const updatePkg = (id: number, patch: Partial<PkgRow>) => setPkgs((l) => l.map((p) => (p.id === id ? { ...p, ...patch } : p)));
@@ -449,9 +467,10 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
       </div>
       <div className="bg-[#F5F0E8] border border-[#d4cbbf] p-4 text-left max-w-xs mx-auto text-sm space-y-1.5 mb-6">
         <div className="flex justify-between"><span className="text-[#4a5568]">Customer</span><span className="text-[#0B1929] font-medium">{done.clientName}</span></div>
-        <div className="flex justify-between"><span className="text-[#4a5568]">Route</span><span className="text-[#0B1929]">{done.origin} → {done.destination}</span></div>
+        <div className="flex justify-between gap-4"><span className="text-[#4a5568]">Route</span><span className="text-[#0B1929] text-right">{done.origin} → {done.destination}</span></div>
         <div className="flex justify-between"><span className="text-[#4a5568]">Total Est.</span><span className="text-[#C9A84C] font-bold">{fmt(done.estimatedPrice)}</span></div>
       </div>
+      <div className="max-w-md mx-auto mb-4 text-left"><AccountNote account={account} phone={done.clientPhone} done /></div>
       <NotifyNote notified={notified} email={done.clientEmail} />
       <div className="flex justify-center mb-5"><WhatsAppButton shipment={done} kind="registered" /></div>
       <div className="flex justify-center gap-3 mb-4">
@@ -460,7 +479,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
       </div>
       {printDoc && <PrintDocsDialog shipment={done} initial={printDoc} onClose={() => setPrintDoc(null)} />}
       {fromEnquiry && <p className="text-xs text-[#4a5568] mb-4">The enquiry from {fromEnquiry.name} has been marked as handled.</p>}
-      <button onClick={() => { setDone(null); onClearEnquiry?.(); setForm({ ...blank, rateId: rates[0]?.id ?? "" }); setPkgs([newPkgRow(1)]); }} className="btn-gold px-6 py-2.5 text-sm rounded-sm">
+      <button onClick={() => { setDone(null); setAccount(undefined); onClearEnquiry?.(); setForm({ ...blank, rateId: rates[0]?.id ?? "" }); setPkgs([newPkgRow(1)]); }} className="btn-gold px-6 py-2.5 text-sm rounded-sm">
         Register Another
       </button>
     </div>
@@ -496,6 +515,15 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
         </div>
         <p className="text-xs text-[#4a5568] mb-6">The price per kg comes from this category's price list in Rates &amp; Add-ons.</p>
         <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium mb-3">Sender Details</div>
+        <div className="mb-4 max-w-xl">
+          <CustomerFinder
+            onPick={(c) => {
+              setForm((f) => ({ ...f, clientName: c.name, clientPhone: c.phone, clientEmail: c.email || f.clientEmail, senderAddress: c.address || f.senderAddress }));
+              setAccount(c);
+            }}
+          />
+          <p className="text-xs text-[#4a5568] mt-1">For a customer who already has an online account. Otherwise just fill in the details below.</p>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div>
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Full Name *</label>
@@ -514,6 +542,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
             <input required value={form.senderAddress} onChange={(e) => setForm({ ...form, senderAddress: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm" placeholder="House number, street, area, city" />
           </div>
         </div>
+        <AccountNote account={account} phone={form.clientPhone} />
       </div>
 
       {/* Recipient */}
@@ -1916,6 +1945,24 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
         </div>
       )}
     </>
+  );
+}
+
+/** Tells staff whether this shipment will show in the customer's online account (linked by phone number). */
+function AccountNote({ account, phone, done = false }: { account: CustomerMatch | null | undefined; phone: string; done?: boolean }) {
+  if (account === undefined || !waNumber(phone)) return null;
+  if (account) {
+    return (
+      <div className="mt-3 bg-green-50 border border-green-200 px-3 py-2.5 text-sm text-green-800">
+        ✓ {done ? "Added to" : "Linked to"} <strong>{account.name}</strong>'s online account ({account.phone}). {done ? "They can see it when they sign in." : "This shipment will show when they sign in."}
+        {account.suspended && <span className="block text-xs text-red-600 mt-0.5">This account is suspended, so they can't sign in at the moment.</span>}
+      </div>
+    );
+  }
+  return (
+    <div className="mt-3 bg-[#FDF8EC] border border-[#C9A84C]/50 px-3 py-2.5 text-sm text-[#0B1929]">
+      No online account for {phone} yet. {done ? "Tell the customer" : "After registering, tell the customer"} they can create one at <strong>hamsygglobal.com</strong> → Register, using this phone number{done ? " and the tracking number above" : " and the tracking number"}. This shipment and any future ones will then show in their account.
+    </div>
   );
 }
 

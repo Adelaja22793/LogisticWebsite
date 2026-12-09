@@ -708,3 +708,10 @@ export async function setClientPassword(password: string): Promise<void> {
 export async function saveSiteContact(contact: import("./siteContact").SiteContact): Promise<import("./siteContact").SiteContact> {
   return (await request<{ contact: import("./siteContact").SiteContact }>("/admin/site-contact", { method: "PUT", body: JSON.stringify(contact) }, true)).contact;
 }
+
+/** A customer's online account, as found from Register Shipment (any staff member). */
+export type CustomerMatch = { phone: string; digits: string; name: string; email: string; address: string; suspended: boolean };
+
+export async function lookupCustomers(q: string): Promise<CustomerMatch[]> {
+  return (await request<{ customers: CustomerMatch[] }>(`/admin/customer-lookup?q=${encodeURIComponent(q)}`, {}, true)).customers;
+}
