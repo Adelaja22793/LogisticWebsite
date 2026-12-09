@@ -770,6 +770,42 @@ const rateLimited = async (ip: string) => (await attempts("form", ip, 10 * 60 * 
 const EMAIL_SENDING_ENABLED = false;
 // Shipment status emails to customers (registered / status changed), sent from the verified Resend domain.
 const SHIPMENT_EMAILS_ENABLED = true;
+// Password reset codes and online payment receipts to customers.
+const ACCOUNT_EMAILS_ENABLED = true;
+
+/** Sends one customer email through Resend from the company domain. Replies go to the company Gmail. */
+async function sendCustomerEmail(
+  m: { to: string; subject: string; html: string; text: string; idempotencyKey?: string },
+): Promise<{ ok: boolean; error?: string }> {
+  if (!ACCOUNT_EMAILS_ENABLED) return { ok: false, error: EMAIL_OFF };
+  const apiKey = Deno.env.get("RESEND_API_KEY");
+  if (!apiKey) return { ok: false, error: "RESEND_API_KEY not set" };
+  const from = Deno.env.get("MAIL_FROM") || "Hamsy-G Global Logistics <noreply@hamsygglobal.com>";
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json",
+        ...(m.idempotencyKey && { "Idempotency-Key": m.idempotencyKey }),
+      },
+      body: JSON.stringify({ from, to: [m.to], reply_to: await companyEmail(), subject: m.subject, html: m.html, text: m.text }),
+    });
+    if (!res.ok) {
+      console.log("Resend error", m.subject, res.status, await res.text().catch(() => ""));
+      return { ok: false, error: `Email service returned ${res.status}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    console.log("Resend request failed:", err);
+    return { ok: false, error: String(err).slice(0, 200) };
+  }
+}
+
+const emailShell = (title: string, body: string) => `<div style="font-family:Arial,sans-serif;max-width:600px">
+<div style="background:#0B1929;color:#C9A84C;padding:16px 20px;font-size:13px;letter-spacing:2px;text-transform:uppercase">Hamsy-G Global Logistics · ${escapeHtml(title)}</div>
+${body}
+<p style="font-size:12px;color:#888;padding:0 20px 16px">Questions? Simply reply to this email and our team will help.</p>
+</div>`;
 // Emails to the company: every enquiry, quote request and contact message is emailed to the company Gmail (via Resend).
 const COMPANY_EMAILS_ENABLED = true;
 const EMAIL_OFF = "Email sending is turned off";
@@ -983,6 +1019,8 @@ async function finalizePayment(reference: string): Promise<PaymentRecord | null>
         };
         await kv.set(key, s);
         await logEvent({ by: "system", byName: "Paystack", area: "shipment", target: s.ref, action: "Payment received online", details: [`${fmtNaira(record.amount)} via ${record.channel || "Paystack"} (ref ${reference})`] });
+        const sent = await sendReceiptEmail(s, record);
+        if (!sent.ok) console.log("Receipt email not sent:", sent.error);
       }
     }
   } else if (data?.status === "failed" || data?.status === "abandoned") {
@@ -990,6 +1028,46 @@ async function finalizePayment(reference: string): Promise<PaymentRecord | null>
   }
   await kv.set(paymentKey(reference), record);
   return record;
+}
+
+/** Emails the customer their receipt once an online payment is confirmed (sent once per payment reference). */
+async function sendReceiptEmail(s: Shipment, r: PaymentRecord): Promise<{ ok: boolean; error?: string }> {
+  const to = (r.email || s.clientEmail || "").trim().toLowerCase();
+  if (!EMAIL_RE.test(to)) return { ok: false, error: "No valid email for the receipt" };
+  const lines = r.extraLines ?? [];
+  const freight = s.estimatedPrice / (1 + (s.vatPercent ?? DEFAULT_VAT) / 100);
+  const vatPct = r.vatPercent ?? DEFAULT_VAT;
+  const vat = r.amount - freight - lines.reduce((n, l) => n + l.amount, 0);
+  const paidAt = new Date(r.paidAt || Date.now()).toLocaleString("en-GB", { timeZone: "Africa/Lagos", dateStyle: "medium", timeStyle: "short" }) + " WAT";
+  const method = r.channel ? r.channel.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "Online payment";
+  const firstName = (s.clientName || "").split(" ")[0] || "there";
+  const charges: [string, number][] = [["Shipping charge", freight], ...lines.map((l) => [l.label, l.amount] as [string, number]), ...(vatPct > 0 ? [[`VAT (${vatPct}%)`, vat] as [string, number]] : [])];
+  const details: [string, string][] = [
+    ["Tracking number", s.ref], ["Route", `${s.origin || "—"} → ${s.destination || "—"}`], ["Service", s.service],
+    ["Paid on", paidAt], ["Payment method", method], ["Payment reference", r.reference],
+  ];
+  const td = "padding:10px 20px;border-bottom:1px solid #eee";
+  const html = emailShell("Payment Receipt", `<div style="padding:20px;color:#0B1929;font-size:15px">
+<p>Hello ${escapeHtml(firstName)},</p>
+<p>Thank you, we have received your payment. Here is your receipt.</p>
+<p style="font-size:26px;font-weight:bold;margin:18px 0 4px">${escapeHtml(fmtNaira(r.amount))}</p>
+<p style="color:#2f855a;font-weight:bold;margin:0">✓ PAID</p>
+</div>
+<table style="width:100%;border-collapse:collapse;font-size:14px">
+${details.map(([k, v]) => `<tr><td style="${td};color:#4a5568;width:170px">${escapeHtml(k)}</td><td style="${td}">${escapeHtml(v)}</td></tr>`).join("\n")}
+</table>
+<table style="width:100%;border-collapse:collapse;font-size:14px;margin-top:16px">
+${charges.map(([k, v]) => `<tr><td style="${td};color:#4a5568">${escapeHtml(k)}</td><td style="${td};text-align:right">${escapeHtml(fmtNaira(v))}</td></tr>`).join("\n")}
+<tr><td style="padding:12px 20px;font-weight:bold">Total paid</td><td style="padding:12px 20px;text-align:right;font-weight:bold">${escapeHtml(fmtNaira(r.amount))}</td></tr>
+</table>
+<div style="padding:20px"><a href="${escapeHtml(trackLink(s.ref))}" style="display:inline-block;background:#C9A84C;color:#0B1929;text-decoration:none;font-weight:bold;padding:12px 22px;border-radius:4px">Track shipment</a></div>`);
+  const text = [
+    `Hello ${firstName},`, "", "Thank you, we have received your payment.", "",
+    ...details.map(([k, v]) => `${k}: ${v}`), "",
+    ...charges.map(([k, v]) => `${k}: ${fmtNaira(v)}`), `Total paid: ${fmtNaira(r.amount)}`, "",
+    `Track your shipment: ${trackLink(s.ref)}`,
+  ].join("\n");
+  return sendCustomerEmail({ to, subject: `Payment receipt: ${s.ref} (${fmtNaira(r.amount)})`, html, text, idempotencyKey: `receipt-${r.reference}` });
 }
 
 // Start a payment: returns the Paystack checkout link. The amount is always computed here, never taken from the browser.
@@ -1649,9 +1727,89 @@ app.post(`${P}/client/login-password`, async (c) => {
   }
 });
 
+// ─── Forgot password: a 6-digit code is emailed to the address on the account ─────
+const resetKey = (digits: string) => `clientreset:${digits}`;
+type ResetCode = { hash: string; expiresAt: number; attempts: number; sends: number[] };
+const RESET_TTL_MS = 15 * 60 * 1000;
+/** "ad•••@gmail.com", so the customer knows which inbox to check. */
+const maskEmail = (e: string) => e.replace(/^(.{1,2})[^@]*(@.*)$/, "$1•••$2");
+
+app.post(`${P}/client/forgot-password`, async (c) => {
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    const digits = waNumber(str(b.phone, 50));
+    if (!digits) return c.json({ error: "Please enter a full phone number, e.g. 0803 111 2222." }, 400);
+    const ip = (c.req.header("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
+    if ((await attempts("reset-ip", ip, 60 * 60 * 1000)) > 10) return c.json({ error: "Too many attempts. Please try again later." }, 429);
+
+    const acc: ClientAccount | undefined = await kv.get(accountKey(digits));
+    if (!acc) return c.json({ error: "We couldn't find an account with this phone number. Please check it, or create an account." }, 404);
+    if (acc.suspended) return c.json({ error: SUSPENDED_MSG }, 403);
+    if (!EMAIL_RE.test(acc.email || "")) return c.json({ error: "This account has no email address. Please contact our office to reset your password." }, 400);
+
+    const now = Date.now();
+    const prev: ResetCode | undefined = await kv.get(resetKey(digits));
+    const sends = (prev?.sends ?? []).filter((t) => now - t < 60 * 60 * 1000);
+    if (sends.length && now - sends[sends.length - 1] < 60 * 1000) return c.json({ error: "A code was just sent. Please wait a minute before asking for another." }, 429);
+    if (sends.length >= 5) return c.json({ error: "Too many codes requested. Please try again in an hour." }, 429);
+
+    const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, "0");
+    await kv.set(resetKey(digits), { hash: await hmac(`reset:${digits}:${code}`), expiresAt: now + RESET_TTL_MS, attempts: 0, sends: [...sends, now] });
+    const firstName = (acc.name || "").split(" ")[0] || "there";
+    const mail = await sendCustomerEmail({
+      to: acc.email,
+      subject: `${code} is your Hamsy-G password reset code`,
+      html: emailShell("Password Reset", `<div style="padding:24px 20px;color:#0B1929;font-size:15px">
+<p>Hello ${escapeHtml(firstName)},</p>
+<p>Use this code to set a new password for your Hamsy-G account:</p>
+<p style="font-size:32px;letter-spacing:8px;font-weight:bold;margin:16px 0">${code}</p>
+<p style="color:#4a5568;font-size:13px">It expires in 15 minutes. If you didn't ask to reset your password, ignore this email. Your password stays the same.</p>
+</div>`),
+      text: `Hello ${firstName},\n\nYour Hamsy-G password reset code is ${code}. It expires in 15 minutes.\nIf you didn't ask for this, ignore this email.`,
+    });
+    if (!mail.ok) return c.json({ error: "We couldn't send the email right now. Please try again shortly or contact our office." }, 502);
+    return c.json({ ok: true, sentTo: maskEmail(acc.email) });
+  } catch (e) {
+    console.log("POST /client/forgot-password failed:", e);
+    return c.json({ error: "Something went wrong. Please try again." }, 500);
+  }
+});
+
+app.post(`${P}/client/reset-password`, async (c) => {
+  try {
+    const b = await c.req.json().catch(() => ({}));
+    const digits = waNumber(str(b.phone, 50));
+    const code = str(b.code, 12).replace(/\s/g, "");
+    const password = typeof b.password === "string" ? b.password : "";
+    if (password.length < 8 || password.length > 200) return c.json({ error: "Please choose a password of at least 8 characters." }, 400);
+    const invalid = () => c.json({ error: "That code is incorrect or has expired. Please check it or request a new one." }, 401);
+    const rec: ResetCode | undefined = digits ? await kv.get(resetKey(digits)) : undefined;
+    if (!rec || !/^\d{6}$/.test(code) || rec.expiresAt <= Date.now() || !rec.hash) return invalid();
+    if (rec.attempts >= 5) return c.json({ error: "Too many wrong attempts. Please request a new code." }, 429);
+    if (!safeEqual(await hmac(`reset:${digits}:${code}`), rec.hash)) {
+      await kv.set(resetKey(digits), { ...rec, attempts: rec.attempts + 1 });
+      return invalid();
+    }
+    const acc: ClientAccount | undefined = await kv.get(accountKey(digits!));
+    if (!acc) return invalid();
+    if (acc.suspended) return c.json({ error: SUSPENDED_MSG }, 403);
+    await kv.set(resetKey(digits!), { ...rec, hash: "", expiresAt: 0 }); // one use only
+    const salt = newSalt();
+    const nowIso = new Date().toISOString();
+    // signedOutAt: any other device signed in with the old password is signed out.
+    await kv.set(accountKey(digits!), { ...acc, salt, hash: await hashPassword(password, salt), passwordChangedAt: nowIso, signedOutAt: nowIso, lastLoginAt: nowIso });
+    await clearAttempts("pw-fail", digits!);
+    await logEvent({ by: "customer", byName: acc.name, area: "account", target: `+${digits}`, action: "Customer reset their password by email", details: [] });
+    return c.json(await issueClientToken(`tel:${digits}`));
+  } catch (e) {
+    console.log("POST /client/reset-password failed:", e);
+    return c.json({ error: "Something went wrong. Please try again." }, 500);
+  }
+});
+
 // Every /client/* route except the sign-in routes needs a valid client token.
 app.use(`${P}/client/*`, async (c, next) => {
-  if ([`${P}/client/request-code`, `${P}/client/verify-code`, `${P}/client/login-ref`, `${P}/client/register`, `${P}/client/login-password`].includes(c.req.path)) return next();
+  if ([`${P}/client/request-code`, `${P}/client/verify-code`, `${P}/client/login-ref`, `${P}/client/register`, `${P}/client/login-password`, `${P}/client/forgot-password`, `${P}/client/reset-password`].includes(c.req.path)) return next();
   const email = await verifyClientToken(c.req.header("X-Client-Token"));
   if (!email) return c.json({ error: "Your session has expired. Please sign in again." }, 401);
   c.set("clientEmail", email);

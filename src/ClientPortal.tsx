@@ -12,6 +12,8 @@ import {
   verifyClientCode,
   loginClientByRef,
   loginClientByPassword,
+  requestPasswordReset,
+  resetPasswordWithCode,
   registerClient,
   setClientPassword,
   ApiError,
@@ -117,7 +119,77 @@ function PasswordInput({ id, value, onChange, autoComplete }: { id: string; valu
   );
 }
 
+/** Forgot password: phone → code emailed to the account's address → new password. */
+function ForgotPassword({ phone: startPhone, onSignedIn, onBack }: { phone: string; onSignedIn: () => void; onBack: () => void }) {
+  const [phone, setPhone] = useState(startPhone);
+  const [sentTo, setSentTo] = useState("");
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const send = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    setErr("");
+    if (!waNumber(phone)) { setErr("Please enter a full phone number, e.g. 0803 111 2222."); return; }
+    setBusy(true);
+    try { setSentTo(await requestPasswordReset(phone)); }
+    catch (e) { setErr(e instanceof Error ? e.message : "Something went wrong."); }
+    finally { setBusy(false); }
+  };
+  const reset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr("");
+    if (password.length < 8) { setErr("Please choose a password of at least 8 characters."); return; }
+    if (password !== confirm) { setErr("The two passwords don't match."); return; }
+    setBusy(true);
+    try { await resetPasswordWithCode(phone, code, password); onSignedIn(); }
+    catch (e) { setErr(e instanceof Error ? e.message : "Something went wrong."); }
+    finally { setBusy(false); }
+  };
+  const back = <button type="button" onClick={onBack} className="text-xs underline text-[#0B1929]">← Back to sign in</button>;
+  if (!sentTo) {
+    return (
+      <form onSubmit={send} className="space-y-4">
+        <p className="text-sm text-[#0B1929] font-medium">Forgot your password?</p>
+        <p className="text-xs text-[#4a5568] -mt-2">Enter the phone number you registered with. We'll email a 6-digit code to the email address on your account.</p>
+        <div>
+          <label className={label} htmlFor="fp-phone">Phone number</label>
+          <input id="fp-phone" required type="tel" inputMode="tel" autoComplete="tel" value={phone} onChange={(e) => setPhone(e.target.value)} className={input} placeholder="0803 111 2222" />
+        </div>
+        {err && <p className="text-red-600 text-sm">{err}</p>}
+        <button type="submit" disabled={busy} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">{busy ? "Sending…" : "Email Me a Code"}</button>
+        {back}
+      </form>
+    );
+  }
+  return (
+    <form onSubmit={reset} className="space-y-4">
+      <p className="text-sm text-green-800 bg-green-50 border border-green-200 px-3 py-2">✉ We've emailed a 6-digit code to <strong>{sentTo}</strong>. Check your spam folder too.</p>
+      <div>
+        <label className={label} htmlFor="fp-code">6-digit code</label>
+        <input id="fp-code" required inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} className={`${input} tracking-[0.4em] text-lg`} placeholder="••••••" />
+      </div>
+      <div>
+        <label className={label} htmlFor="fp-pass">New password</label>
+        <PasswordInput id="fp-pass" value={password} onChange={setPassword} autoComplete="new-password" />
+      </div>
+      <div>
+        <label className={label} htmlFor="fp-confirm">Confirm new password</label>
+        <PasswordInput id="fp-confirm" value={confirm} onChange={setConfirm} autoComplete="new-password" />
+      </div>
+      {err && <p className="text-red-600 text-sm">{err}</p>}
+      <button type="submit" disabled={busy} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">{busy ? "Saving…" : "Set New Password & Sign In"}</button>
+      <div className="flex justify-between text-xs">
+        <button type="button" onClick={() => send()} disabled={busy} className="underline text-[#0B1929]">Send a new code</button>
+        {back}
+      </div>
+    </form>
+  );
+}
+
 function PasswordLogin({ onSignedIn, onUseTracking }: { onSignedIn: () => void; onUseTracking: () => void }) {
+  const [forgot, setForgot] = useState(false);
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [err, setErr] = useState("");
@@ -131,6 +203,7 @@ function PasswordLogin({ onSignedIn, onUseTracking }: { onSignedIn: () => void; 
     catch (e) { setErr(e instanceof Error ? e.message : "Something went wrong."); }
     finally { setBusy(false); }
   };
+  if (forgot) return <ForgotPassword phone={phone} onSignedIn={onSignedIn} onBack={() => setForgot(false)} />;
   return (
     <form onSubmit={submit} className="space-y-4">
       <div>
@@ -144,7 +217,8 @@ function PasswordLogin({ onSignedIn, onUseTracking }: { onSignedIn: () => void; 
       {err && <p className="text-red-600 text-sm">{err}</p>}
       <button type="submit" disabled={busy} className="w-full btn-gold py-3 text-sm rounded-sm disabled:opacity-60">{busy ? "Signing in…" : "Sign In"}</button>
       <p className="text-xs text-[#4a5568]">
-        Forgot your password? <button type="button" onClick={onUseTracking} className="underline text-[#0B1929]">Sign in with a tracking number</button>, then set a new one under Profile.
+        <button type="button" onClick={() => setForgot(true)} className="underline text-[#0B1929] font-medium">Forgot password?</button>
+        {" "}You can also <button type="button" onClick={onUseTracking} className="underline text-[#0B1929]">sign in with a tracking number</button>.
       </p>
     </form>
   );

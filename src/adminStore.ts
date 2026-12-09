@@ -688,6 +688,18 @@ export async function registerClient(a: { name: string; phone: string; email: st
   return s;
 }
 
+/** Forgot password: emails a 6-digit code to the address on the account. Returns the masked address. */
+export async function requestPasswordReset(phone: string): Promise<string> {
+  return (await request<{ sentTo: string }>("/client/forgot-password", { method: "POST", body: JSON.stringify({ phone: phone.trim() }) })).sentTo;
+}
+
+/** Sets a new password with the emailed code, and signs the customer in. */
+export async function resetPasswordWithCode(phone: string, code: string, password: string): Promise<ClientSession> {
+  const s = await request<ClientSession>("/client/reset-password", { method: "POST", body: JSON.stringify({ phone: phone.trim(), code: code.trim(), password }) });
+  try { localStorage.setItem(CLIENT_KEY, JSON.stringify(s)); } catch { /* session lasts until reload */ }
+  return s;
+}
+
 export async function loginClientByPassword(phone: string, password: string): Promise<ClientSession> {
   const s = await request<ClientSession>("/client/login-password", { method: "POST", body: JSON.stringify({ phone: phone.trim(), password }) });
   try { localStorage.setItem(CLIENT_KEY, JSON.stringify(s)); } catch { /* session lasts until reload */ }
