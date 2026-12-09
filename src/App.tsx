@@ -929,6 +929,9 @@ function TrackModal({ onClose, initialRef }: { onClose: () => void; initialRef?:
 type PackageRow = { id: number; label: string; weight: string; quantity: string; l: string; w: string; h: string; perItem: boolean };
 const newPackage = (id: number): PackageRow => ({ id, label: "", weight: "", quantity: "1", l: "", w: "", h: "", perItem: true });
 
+// The "Getting the cargo to us" (drop off / collect) choice in the booking form. Hidden at the owner's request.
+const SHOW_COLLECTION = false;
+
 // Price calculator. Anyone can see an estimate; only customers signed in to an account can book.
 function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; signedIn: boolean; onAccount: (m: LoginMode) => void; prefill?: { name: string; email: string; phone: string } }) {
   const [confirming, setConfirming] = useState(false);
@@ -1240,8 +1243,8 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
           </div>
         </div>
 
-        {/* Collection: how the cargo gets to us */}
-        <div>
+        {/* Collection: how the cargo gets to us. Hidden for now; set SHOW_COLLECTION to true to bring it back. */}
+        {SHOW_COLLECTION && <div>
           <div className={section}>Getting the cargo to us</div>
           <div className="grid sm:grid-cols-2 gap-2">
             {([["dropoff", "🏢 I'll drop it off", "Bring it to our office"], ["collect", "🚚 Collect it from me", "We pick it up from your address"]] as const).map(([v, t, d]) => (
@@ -1264,7 +1267,7 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
               <p className="text-[11px] text-[#4a5568] mt-1">We'll confirm the pick-up day and any pick-up fee with you.</p>
             </div>
           )}
-        </div>
+        </div>}
 
         {/* Packaging, insurance and other services */}
         <div>
