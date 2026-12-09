@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import BrandLogo from "./BrandLogo";
-import { useSiteContact, telHref, activeSocials } from "./siteContact";
+import { useSiteContact, getSiteContact, telHref, activeSocials } from "./siteContact";
 import SocialLinks from "./SocialLinks";
 import { waNumber } from "./whatsapp";
 import AdminPanel from "./AdminPanel";
@@ -15,16 +15,45 @@ function naira(n: number): string {
   return "₦" + n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-/** Submits a website form to the server; tracks sending/error state. */
+const ENQUIRY_SUBJECT: Partial<Record<EnquiryType, string>> = { contact: "Enquiry", quote: "Quote Request" };
+const FIELD_LABEL: Record<string, string> = { name: "Name", email: "Email", phone: "Phone", service: "Service", message: "Message", route: "Route", weight: "Weight (kg)", cargo: "Cargo" };
+
+/** A mailto: link to the company Gmail with the customer's form already written in. */
+function enquiryMailto(to: string, type: EnquiryType, data: Record<string, unknown>) {
+  const name = String(data.name ?? "").trim();
+  const subject = `${ENQUIRY_SUBJECT[type] ?? "Website Enquiry"}${name ? ` from ${name}` : ""}`;
+  const lines = Object.entries(data)
+    .filter(([k, v]) => k !== "website" && String(v ?? "").trim() !== "")
+    .map(([k, v]) => (k === "message" ? `\n${String(v).trim()}` : `${FIELD_LABEL[k] ?? k}: ${String(v).trim()}`));
+  return `mailto:${encodeURIComponent(to).replace("%40", "@")}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(lines.join("\n"))}`;
+}
+
+/** The "Send it from your email" button shown after a form is sent. */
+function EmailUsButton({ href }: { href: string }) {
+  if (!href) return null;
+  return (
+    <a href={href} className="mt-5 inline-flex items-center gap-2 btn-gold px-6 py-2.5 text-sm rounded-sm font-semibold">
+      ✉ Open my email to send it
+    </a>
+  );
+}
+
+/** Submits a website form to the server, then opens the customer's email app addressed to the company Gmail. */
 function useEnquirySubmit(type: EnquiryType) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const [mailHref, setMailHref] = useState("");
   const [website, setWebsite] = useState(""); // spam trap — hidden from humans
   const send = async (data: Record<string, unknown>) => {
     setSending(true);
     setError("");
     try {
       await submitEnquiry(type, { ...data, name: String(data.name ?? ""), email: String(data.email ?? ""), website });
+      const c = getSiteContact();
+      const to = c.enquiryEmail || c.email;
+      const href = to ? enquiryMailto(to, type, data) : "";
+      setMailHref(href);
+      if (href) window.location.href = href;
       return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Sorry, something went wrong. Please try again.");
@@ -45,7 +74,7 @@ function useEnquirySubmit(type: EnquiryType) {
       style={{ position: "absolute", left: "-9999px", width: 1, height: 1, opacity: 0 }}
     />
   );
-  return { send, sending, error, honeypot };
+  return { send, sending, error, honeypot, mailHref };
 }
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -640,7 +669,7 @@ function ContactSection({ onModal }: { onModal: (m: Modal) => void }) {
   const contact = useSiteContact();
   const [sent, setSent] = useState(false);
   const [form, setForm] = useState({ name: "", email: "", phone: "", service: "International Air Freight", message: "" });
-  const { send, sending, error, honeypot } = useEnquirySubmit("contact");
+  const { send, sending, error, honeypot, mailHref } = useEnquirySubmit("contact");
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -704,8 +733,9 @@ function ContactSection({ onModal }: { onModal: (m: Modal) => void }) {
               <div className="w-16 h-16 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] text-3xl mb-5">✓</div>
               <h3 className="serif text-2xl text-[#0B1929] mb-3">Enquiry Received</h3>
               <p className="text-[#4a5568] text-sm leading-relaxed">
-                Thank you, {form.name}. Our team will contact you at {form.email} within one business day.
+                Thank you, {form.name}. Your email app has opened with your message to us. Press Send there, and our team will reply to {form.email} within one business day.
               </p>
+              <EmailUsButton href={mailHref} />
               <button onClick={() => { setSent(false); setForm({ ...form, message: "" }); }} className="mt-6 btn-outline px-6 py-2 text-sm rounded-sm">
                 Send Another
               </button>
@@ -1633,7 +1663,7 @@ function PaymentResultModal({ reference, cancelled = false, onClose }: { referen
 function RateRequestModal({ onClose }: { onClose: () => void }) {
   const [sent, setSent] = useState(false);
   const [form, setForm] = useState({ name: "", email: "", route: "", weight: "", cargo: "", service: "Air Freight" });
-  const { send, sending, error, honeypot } = useEnquirySubmit("quote");
+  const { send, sending, error, honeypot, mailHref } = useEnquirySubmit("quote");
 
   return (
     <ModalWrapper onClose={onClose} title="Request Custom Quote">
@@ -1641,7 +1671,8 @@ function RateRequestModal({ onClose }: { onClose: () => void }) {
         <div className="text-center py-8">
           <div className="w-14 h-14 bg-[#C9A84C] flex items-center justify-center text-[#0B1929] text-2xl mx-auto mb-4">✓</div>
           <h3 className="serif text-xl text-[#0B1929] mb-2">Quote Request Sent</h3>
-          <p className="text-[#4a5568] text-sm">We'll send a personalised quote to {form.email} within 4 business hours.</p>
+          <p className="text-[#4a5568] text-sm">Your email app has opened with your request to us. Press Send there, and we'll send a personalised quote to {form.email} within 4 business hours.</p>
+          <EmailUsButton href={mailHref} />
         </div>
       ) : (
         <form onSubmit={async (e) => { e.preventDefault(); if (await send(form)) setSent(true); }} className="space-y-4 relative">

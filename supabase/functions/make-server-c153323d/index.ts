@@ -682,7 +682,8 @@ const CONTACT_LABELS: Record<keyof SiteContact, string> = {
 app.get(`${P}/site-contact`, async (c) => {
   try {
     // onlinePayments tells the website whether to offer Paystack (it needs PAYSTACK_SECRET_KEY).
-    return c.json({ contact: (await kv.get(CONTACT_KEY)) ?? null, onlinePayments: !!Deno.env.get("PAYSTACK_SECRET_KEY") });
+    // enquiryEmail: the company Gmail set in Website Details; the contact form opens the customer's email app addressed to it.
+    return c.json({ contact: (await kv.get(CONTACT_KEY)) ?? null, onlinePayments: !!Deno.env.get("PAYSTACK_SECRET_KEY"), enquiryEmail: await companyEmail() });
   } catch (e) {
     console.log("GET /site-contact failed:", e);
     return c.json({ error: "Could not load contact details" }, 500);
@@ -768,11 +769,11 @@ const rateLimited = async (ip: string) => (await attempts("form", ip, 10 * 60 * 
 // Emails to customers (sign-in codes, shipment updates) are switched off for now.
 // Set to true to turn them back on (the website has the same switch in src/emailSettings.ts).
 const EMAIL_SENDING_ENABLED = false;
-// Emails to the company: every enquiry, quote request and contact message is copied to the company email.
-const COMPANY_EMAILS_ENABLED = true;
+// Server-sent emails to the company are off: the website opens the customer's own email app addressed to the company Gmail instead.
+const COMPANY_EMAILS_ENABLED = false;
 const EMAIL_OFF = "Email sending is turned off";
 
-// Private address website enquiries are emailed to (e.g. the company Gmail). Never shown on the website.
+// Address website enquiries are emailed to (e.g. the company Gmail).
 const NOTIFY_KEY = "settings:notify-email";
 
 /** Where enquiry emails go: the private enquiry email, else the public company email, else the NOTIFY_EMAIL secret. */
