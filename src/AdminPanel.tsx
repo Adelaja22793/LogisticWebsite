@@ -40,6 +40,7 @@ import {
   SERVICE_TYPES,
   COURIERS,
   courierTrackUrl,
+  shipmentVatToday,
   CUSTOMER_TYPES,
   customerTypeLabel,
   type CustomerType,
@@ -423,7 +424,8 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
     ...fees.services.filter((x) => form.services.includes(x.id)).map((x) => ({ label: x.label, amount: x.amount })),
   ].filter((c) => c.amount > 0);
   const extraTotal = charges.reduce((n, c) => n + c.amount, 0);
-  const pricing = calcPrice(packages, form.service, selectedRate, vatNow, form.receiveBy === "door", extraTotal, form.customerType);
+  // Agents don't pay VAT.
+  const pricing = calcPrice(packages, form.service, selectedRate, form.customerType === "agent" ? 0 : vatNow, form.receiveBy === "door", extraTotal, form.customerType);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -799,7 +801,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
             ["Freight", fmt(pricing.freight)],
             ...(pricing.doorCharge > 0 ? [[`Doorstep delivery (${fmt(pricing.doorPerKg)}/kg)`, fmt(pricing.doorCharge)]] : []),
             ...charges.map((c) => [c.label, fmt(c.amount)]),
-            [vatLabel(pricing.vatPercent), fmt(pricing.vat)],
+            [form.customerType === "agent" ? "No VAT (agent)" : vatLabel(pricing.vatPercent), fmt(pricing.vat)],
           ].map(([l, v]) => (
             <div key={l as string} className="flex justify-between text-sm">
               <span className="text-white/50">{l as string}</span>
@@ -1088,7 +1090,7 @@ const PAY_METHODS = ["Bank transfer", "Cash", "POS"] as const;
 
 function PaymentPanel({ shipment, onChanged }: { shipment: Shipment; onChanged: (s: Shipment) => void }) {
   const p = shipment.payment?.status === "paid" ? shipment.payment : null;
-  const due = invoiceTotals(shipment.estimatedPrice || 0, [], undefined, shipment.vatPercent).total;
+  const due = invoiceTotals(shipment.estimatedPrice || 0, [], undefined, shipment.vatPercent, shipmentVatToday(shipment)).total;
   const [open, setOpen] = useState(false);
   const [method, setMethod] = useState<(typeof PAY_METHODS)[number]>("Bank transfer");
   const [amount, setAmount] = useState(String(Math.round(due * 100) / 100));

@@ -9,7 +9,7 @@ import BankTransferBox from "./BankTransferBox";
 import { useInvoiceExtras, useVatPercent, vatLabel, describeExtra, DEFAULT_VAT } from "./invoiceExtras";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry } from "./shippingData";
 import { findRateFor } from "./routeFormat";
-import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession, bookShipment, loadReceivers, ShipmentReceiver, loadPublicFees, FeeSettings, DEFAULT_FEES, ratePerKg, COURIERS, courierTrackUrl, ServiceType, ShipmentPackage, CLIENT_IDLE_MS, markClientActive, clientLastActive, clientIdleSignOut } from "./adminStore";
+import { getPackages, packageTotals, describePackage, invoiceTotals, InvoiceExtra, startPayment, verifyPayment, PaymentResult, trackShipment, lookupInvoice, Shipment, TrackedShipment, loadRates, ShippingRate, submitEnquiry, EnquiryType, sendChat, ChatMessage, getClientSession, bookShipment, loadReceivers, ShipmentReceiver, loadPublicFees, FeeSettings, DEFAULT_FEES, ratePerKg, COURIERS, courierTrackUrl, shipmentVatToday, ServiceType, ShipmentPackage, CLIENT_IDLE_MS, markClientActive, clientLastActive, clientIdleSignOut } from "./adminStore";
 
 function naira(n: number): string {
   return "₦" + n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -1521,7 +1521,7 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset, prefill }: {
   const effectiveExtras: InvoiceExtra[] = paid ? paid.extras : extras;
   // A paid invoice shows the VAT rate it was paid at; an unpaid one uses today's rate.
   const vatNow = useVatPercent();
-  const vatPct = paid ? (paid.vatPercent ?? DEFAULT_VAT) : vatNow;
+  const vatPct = paid ? (paid.vatPercent ?? DEFAULT_VAT) : shipmentVatToday(shipment, vatNow);
   const inv = invoiceTotals(shipment?.estimatedPrice || 0, effectiveExtras, extraDefs, shipment?.vatPercent, vatPct);
   const freightSubtotal = inv.freight;
   // A paid invoice shows add-ons at the price they were paid at, even if prices changed since.

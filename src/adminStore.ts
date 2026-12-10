@@ -37,6 +37,8 @@ export type Shipment = {
   estimatedPrice: number;
   /** VAT % already included in estimatedPrice (missing = 7.5, from before VAT was editable). */
   vatPercent?: number;
+  /** No VAT is charged on this shipment, now or when it is paid (agents). */
+  vatExempt?: boolean;
   /** Doorstep delivery charge (₦, before VAT) included in estimatedPrice. */
   doorCharge?: number;
   createdBy?: string;
@@ -156,6 +158,9 @@ export function invoiceTotals(estimatedPrice: number, extras: InvoiceExtra[], de
   const total = Math.round((freight + extrasSum + vat) * 100) / 100;
   return { freight, lines, vat, total, vatPercent };
 }
+
+/** The VAT % to charge on a shipment today: 0 for VAT-free (agent) shipments. */
+export const shipmentVatToday = (s: Pick<Shipment, "vatExempt"> | null | undefined, todayPct: number = getVatPercent()) => (s?.vatExempt ? 0 : todayPct);
 
 export async function saveInvoiceExtras(extras: ExtraDef[], vatPercent: number): Promise<{ extras: ExtraDef[]; vatPercent: number }> {
   return request<{ extras: ExtraDef[]; vatPercent: number }>("/admin/invoice-extras", { method: "PUT", body: JSON.stringify({ extras, vatPercent }) }, true);

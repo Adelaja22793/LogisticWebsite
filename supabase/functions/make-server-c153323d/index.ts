@@ -143,6 +143,8 @@ type Shipment = {
   estimatedPrice: number;
   /** VAT % already included in estimatedPrice when it was worked out (missing = 7.5). */
   vatPercent?: number;
+  /** No VAT is charged on this shipment, now or when it is paid (agents). */
+  vatExempt?: boolean;
   /** Doorstep delivery charge (₦, before VAT) included in estimatedPrice; shown as its own invoice line. */
   doorCharge?: number;
   packages?: ShipmentPackage[];
@@ -1109,7 +1111,12 @@ function payLink(s: Shipment): string {
 
 /** Amount the customer owes today (same maths as the invoice, before optional add-ons). */
 async function amountDue(s: Shipment): Promise<number> {
-  return invoiceTotals(s.estimatedPrice || 0, [], await getExtras(), s.vatPercent, await getVatPercent()).total;
+  return invoiceTotals(s.estimatedPrice || 0, [], await getExtras(), s.vatPercent, await vatToday(s)).total;
+}
+
+/** The VAT % to charge on a shipment today: 0 for VAT-free (agent) shipments, otherwise the current rate. */
+async function vatToday(s: Shipment): Promise<number> {
+  return s.vatExempt ? 0 : await getVatPercent();
 }
 
 /** Emails the customer their invoice with a "Pay online" button. */
@@ -1191,7 +1198,7 @@ app.post(`${P}/payments/initialize`, async (c) => {
     const defs = await getExtras();
     const blocked = chargedAlready(s);
     const extras = sanitizeExtras(b.extras, defs).filter((id) => !blocked.has(id));
-    const vatPercent = await getVatPercent();
+    const vatPercent = await vatToday(s);
     const { total, lines } = invoiceTotals(s.estimatedPrice, extras, defs, s.vatPercent, vatPercent);
     const reference = `HGGPAY-${Date.now().toString(36).toUpperCase()}-${b64url(crypto.getRandomValues(new Uint8Array(4))).replace(/[-_]/g, "X").toUpperCase()}`;
     const record: PaymentRecord = {
@@ -2677,7 +2684,10 @@ app.post(`${P}/admin/shipments`, async (c) => {
       createdAt: new Date().toISOString(),
       steps: STEP_LABELS.map((label, i) => ({ label, done: i === 0, date: i === 0 ? todayLabel() : "—" })),
       estimatedPrice: num(b.estimatedPrice),
-      vatPercent: asVat(b.vatPercent) ?? await getVatPercent(),
+      // Agents don't pay VAT.
+      ...(asCustomerType(b.customerType) === "agent"
+        ? { vatPercent: 0, vatExempt: true }
+        : { vatPercent: asVat(b.vatPercent) ?? await getVatPercent() }),
       ...(num(b.doorCharge) > 0 && { doorCharge: Math.round(num(b.doorCharge) * 100) / 100 }),
       ...(str(b.senderAddress, 300) && { senderAddress: str(b.senderAddress, 300) }),
       ...(sanitizeReceiver(b.receiver) && { receiver: sanitizeReceiver(b.receiver) }),
@@ -2752,7 +2762,7 @@ app.put(`${P}/admin/shipments/:ref`, async (c) => {
     if (b.markPaidOffline) {
       const defs = await getExtras();
       const extras = sanitizeExtras(b.markPaidOffline.extras, defs);
-      const t = invoiceTotals(existing.estimatedPrice || 0, extras, defs, existing.vatPercent, await getVatPercent());
+      const t = invoiceTotals(existing.estimatedPrice || 0, extras, defs, existing.vatPercent, await vatToday(existing));
       const amount = num(b.markPaidOffline.amount) || t.total;
       updated.payment = {
         status: "paid", method: "offline", amount, extras, extraLines: t.lines, vatPercent: t.vatPercent,
