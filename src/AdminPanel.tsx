@@ -79,7 +79,7 @@ import CustomersManager from "./CustomersManager";
 import FeesManager from "./FeesManager";
 import CityInput from "./CityInput";
 import RoutePicker from "./RoutePicker";
-import { useVatPercent, vatLabel } from "./invoiceExtras";
+import { useVatPercent, vatLabel, DEFAULT_VAT } from "./invoiceExtras";
 import AdminShell, { type IconName, type ShellNavItem } from "./AdminShell";
 import { useSiteContact, setSiteContact, getSiteContact, SOCIALS, socialUrl, activeSocials, type SiteContact } from "./siteContact";
 import SocialLinks from "./SocialLinks";
@@ -2366,6 +2366,41 @@ function esc(v: unknown): string {
 }
 
 type ReportGroup = [string, { count: number; value: number; paid: number }][];
+
+// ─── Income by source ─────────────────────────────────────────────────────────
+// Customers are Individual, Business (Corporate) and Courier (Express Courier shipments);
+// Agents are counted on their own, whatever service they use.
+type IncomeSource = "Individual" | "Business" | "Courier" | "Agent";
+const CUSTOMER_SOURCES: IncomeSource[] = ["Individual", "Business", "Courier"];
+const INCOME_SOURCES: IncomeSource[] = [...CUSTOMER_SOURCES, "Agent"];
+const incomeSource = (s: Shipment): IncomeSource =>
+  s.customerType === "agent" ? "Agent" : s.service === "Express Courier" ? "Courier" : s.customerType === "corporate" ? "Business" : "Individual";
+/** VAT % included in the shipment's price (older shipments without it were priced with 7.5%). */
+const shipmentVatPct = (s: Shipment) => s.vatPercent ?? DEFAULT_VAT;
+/** The VAT part of an amount that already includes this shipment's VAT. */
+const vatPart = (amount: number, s: Shipment) => { const p = shipmentVatPct(s); return p > 0 ? (amount * p) / (100 + p) : 0; };
+type SourceTotals = { count: number; invoiced: number; received: number; vat: number; withVat: number; noVat: number };
+const emptyTotals = (): SourceTotals => ({ count: 0, invoiced: 0, received: 0, vat: 0, withVat: 0, noVat: 0 });
+function addToTotals(t: SourceTotals, s: Shipment) {
+  t.count += 1;
+  t.invoiced += s.estimatedPrice || 0;
+  const got = s.payment?.status === "paid" ? s.payment.amount || 0 : 0;
+  t.received += got;
+  t.vat += vatPart(got, s);
+  if (shipmentVatPct(s) > 0) t.withVat += 1; else t.noVat += 1;
+}
+/** Totals for each source, the Customers subtotal and the grand total. Every source is listed, even with no shipments. */
+function incomeBySource(rows: Shipment[]) {
+  const by = new Map<IncomeSource, SourceTotals>(INCOME_SOURCES.map((k) => [k, emptyTotals()]));
+  const customers = emptyTotals(), total = emptyTotals();
+  for (const s of rows) {
+    const src = incomeSource(s);
+    addToTotals(by.get(src)!, s);
+    if (src !== "Agent") addToTotals(customers, s);
+    addToTotals(total, s);
+  }
+  return { by, customers, total };
+}
 type ProfitGroup = [string, { count: number; revenue: number; costs: number }][];
 
 /** Profit figures cover only shipments that have costs entered, so missing costs never inflate profit. */
@@ -2438,6 +2473,7 @@ function buildReportHtml(opts: {
   th { background: #0B1929; color: #fff; text-align: left; font-weight: 600; padding: 6px 8px; font-size: 10px; }
   td { padding: 5px 8px; border-bottom: 1px solid #ece5da; } tr:nth-child(even) td { background: #faf7f2; }
   .r { text-align: right; } .muted { color: #8a8f98; }
+  tr.subtot td { background: #f1ebe0 !important; font-weight: 600; }
   .summary { line-height: 1.7; }
   footer { margin-top: 28px; padding-top: 10px; border-top: 1px solid #d4cbbf; color: #8a8f98; font-size: 9.5px; display: flex; justify-content: space-between; }
   .toolbar { position: sticky; top: 0; background: #0B1929; padding: 10px; text-align: center; }
@@ -2465,6 +2501,20 @@ function buildReportHtml(opts: {
   <div class="kpi"><b>${delivered}</b><span>Delivered</span></div>
 </div>
 <p class="summary">During this period Hamsy-G registered <b>${rows.length}</b> shipment${rows.length === 1 ? "" : "s"} weighing <b>${weight.toLocaleString("en-NG", { maximumFractionDigits: 1 })} kg</b>, with a total invoiced value of <b>${naira(invoiced)}</b>. <b>${naira(received)}</b> has been received (${collection}% of invoiced value), and <b>${naira(outstanding)}</b> across ${unpaid.length} shipment${unpaid.length === 1 ? "" : "s"} is still outstanding.${opts.byDestination[0] ? ` The leading destination was <b>${esc(opts.byDestination[0][0])}</b> with ${opts.byDestination[0][1].count} shipment${opts.byDestination[0][1].count === 1 ? "" : "s"}.` : ""}</p>
+
+${(() => {
+  const inc = incomeBySource(rows);
+  const line = (label: string, t: SourceTotals, cls = "") => `<tr class="${cls}"><td>${label}</td><td class="r">${t.count}</td><td class="r">${naira(t.invoiced)}</td><td class="r">${naira(t.received)}</td><td class="r">${naira(t.vat)}</td><td class="r">${naira(t.received - t.vat)}</td><td class="r">${t.withVat} / ${t.noVat}</td></tr>`;
+  return `<h2>Income by source</h2>
+<table class="avoid"><thead><tr><th>Source</th><th class="r">Shipments</th><th class="r">Invoiced</th><th class="r">Received</th><th class="r">VAT in received</th><th class="r">Received excl. VAT</th><th class="r">With / without VAT</th></tr></thead><tbody>
+<tr><td colspan="7" class="muted"><b>Customers</b></td></tr>
+${CUSTOMER_SOURCES.map((k) => line("&nbsp;&nbsp;" + k, inc.by.get(k)!)).join("")}
+${line("Customers subtotal", inc.customers, "subtot")}
+${line("<b>Agents</b>", inc.by.get("Agent")!)}
+${line("Total", inc.total, "subtot")}
+</tbody></table>
+<p class="muted">Courier means Express Courier shipments (DHL and others) for customers; agents are counted under Agents whatever service they use. "With / without VAT" counts shipments whose price included VAT, and those that didn't.</p>`;
+})()}
 
 <h2>Performance breakdown</h2>
 <div class="avoid">${group("By month", "Month", opts.byMonth.map(([k, g]) => [/^\d{4}-\d{2}$/.test(k) ? new Date(k + "-01T00:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : k, g] as ReportGroup[number]))}</div>
@@ -2515,6 +2565,7 @@ function ReportsView({ shipments, preparedBy, showProfit = false }: { shipments:
   const [status, setStatus] = useState("");
   const [country, setCountry] = useState("");
   const [payState, setPayState] = useState("");
+  const [source, setSource] = useState("");
   const [search, setSearch] = useState("");
   const [preview, setPreview] = useState<string | null>(null);
   const previewFrame = useRef<HTMLIFrameElement>(null);
@@ -2532,14 +2583,15 @@ function ReportsView({ shipments, preparedBy, showProfit = false }: { shipments:
       && (!status || s.status === status)
       && (!country || countryOf(s) === country)
       && (!payState || (payState === "paid" ? isPaid : !isPaid))
+      && (!source || (source === "Customers" ? incomeSource(s) !== "Agent" : incomeSource(s) === source))
       && (!q || [s.ref, s.clientName, s.clientEmail, s.clientPhone].some((v) => (v || "").toLowerCase().includes(q)));
   });
   const activeFilters = [
-    service, status, country,
+    service, status, country, source,
     payState === "paid" ? "Paid only" : payState === "unpaid" ? "Unpaid only" : "",
     q ? `Search “${search.trim()}”` : "",
   ].filter(Boolean);
-  const clearFilters = () => { setService(""); setStatus(""); setCountry(""); setPayState(""); setSearch(""); };
+  const clearFilters = () => { setService(""); setStatus(""); setCountry(""); setPayState(""); setSource(""); setSearch(""); };
   const paid = rows.filter((s) => s.payment?.status === "paid");
   const paidTotal = paid.reduce((a, s) => a + (s.payment?.amount || 0), 0);
   const unpaid = rows.filter((s) => s.payment?.status !== "paid");
@@ -2566,6 +2618,7 @@ function ReportsView({ shipments, preparedBy, showProfit = false }: { shipments:
   const download = () => {
     const csv = toCsv([
       ["Reference", "Date", "Customer", "Email", "Phone", "Origin", "Destination", "Service", "Weight (kg)", "Quantity", "Status", "Estimated price (NGN)", "Payment", "Amount paid (NGN)", "Paid on", "Payment method", "Delivery option", "Extra services",
+        "Income source", "Customer category", "VAT %", "VAT in amount paid (NGN)", "Amount paid excl. VAT (NGN)",
         ...(showProfit ? ["Revenue (NGN)", "Costs (NGN)", "Profit (NGN)", "Cost details"] : [])],
       ...rows.map((s) => [
         s.ref, (s.createdAt || "").slice(0, 10), s.clientName, s.clientEmail, s.clientPhone, s.origin, s.destination, s.service,
@@ -2573,6 +2626,9 @@ function ReportsView({ shipments, preparedBy, showProfit = false }: { shipments:
         s.payment?.status === "paid" ? "Paid" : "Unpaid", s.payment ? Math.round(s.payment.amount) : "",
         s.payment?.paidAt ? s.payment.paidAt.slice(0, 10) : "", s.payment?.method ?? "",
         s.receiveBy ? RECEIVE_LABEL[s.receiveBy] : "", (s.addOns ?? []).map((a) => ADDON_LABEL[a]).join("; "),
+        incomeSource(s), customerTypeLabel(s.customerType), shipmentVatPct(s),
+        s.payment?.status === "paid" ? Math.round(vatPart(s.payment.amount || 0, s) * 100) / 100 : "",
+        s.payment?.status === "paid" ? Math.round(((s.payment.amount || 0) - vatPart(s.payment.amount || 0, s)) * 100) / 100 : "",
         ...(showProfit
           ? hasCosts(s)
             ? [Math.round(shipmentRevenue(s)), shipmentCost(s), Math.round(shipmentRevenue(s) - shipmentCost(s)), (s.costs ?? []).map((c) => `${c.label}: ${c.amount}`).join("; ")]
@@ -2659,6 +2715,13 @@ function ReportsView({ shipments, preparedBy, showProfit = false }: { shipments:
             <option value="">Paid and unpaid</option><option value="paid">Paid only</option><option value="unpaid">Unpaid only</option>
           </select>
         </label>
+        <label className="text-xs text-[#4a5568]">Income source
+          <select value={source} onChange={(e) => setSource(e.target.value)} className="block mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]">
+            <option value="">All sources</option>
+            <option value="Customers">All customers</option>
+            {INCOME_SOURCES.map((k) => <option key={k} value={k}>{k === "Agent" ? "Agents" : `Customers: ${k}`}</option>)}
+          </select>
+        </label>
         <label className="text-xs text-[#4a5568] flex-1 min-w-[180px]">Customer or reference
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Name, email, phone or HGG-…" className="block w-full mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]" />
         </label>
@@ -2740,6 +2803,8 @@ function ReportsView({ shipments, preparedBy, showProfit = false }: { shipments:
         );
       })()}
 
+      <IncomeSourceTable rows={rows} />
+
       <div className="grid md:grid-cols-2 gap-6">
         <Table title="By month" data={byMonth} />
         <Table title="By service" data={byService} />
@@ -2747,6 +2812,52 @@ function ReportsView({ shipments, preparedBy, showProfit = false }: { shipments:
         <Table title="By status" data={byStatus} />
       </div>
       <p className="text-xs text-[#4a5568] mt-4">Dates are when each shipment was registered. "Paid" is the amount actually received; "Unpaid" is the estimated price of shipments not yet paid.</p>
+    </div>
+  );
+}
+
+function IncomeSourceTable({ rows }: { rows: Shipment[] }) {
+  const inc = incomeBySource(rows);
+  const Row = ({ label, t, strong, indent }: { label: string; t: SourceTotals; strong?: boolean; indent?: boolean }) => (
+    <tr className={`border-t border-[#f0ebe3] ${strong ? "bg-[#faf7f1] font-semibold" : ""}`}>
+      <td className={`py-2 text-[#0B1929] ${indent ? "pl-9 pr-3" : "px-5"}`}>{label}</td>
+      <td className="px-3 py-2 text-right mono">{t.count}</td>
+      <td className="px-3 py-2 text-right mono">{fmt(t.invoiced)}</td>
+      <td className="px-3 py-2 text-right mono text-green-700">{fmt(t.received)}</td>
+      <td className="px-3 py-2 text-right mono">{fmt(t.vat)}</td>
+      <td className="px-3 py-2 text-right mono">{fmt(t.received - t.vat)}</td>
+      <td className="px-5 py-2 text-right mono whitespace-nowrap">{t.withVat} / {t.noVat}</td>
+    </tr>
+  );
+  return (
+    <div className="bg-white border border-[#d4cbbf] mb-6">
+      <div className="px-5 py-3 border-b border-[#d4cbbf] flex flex-wrap justify-between gap-2">
+        <span className="text-[#C9A84C] text-xs tracking-widest uppercase">Income by source</span>
+        <span className="text-xs text-[#4a5568]">VAT received: <strong className="text-[#0B1929] mono">{fmt(inc.total.vat)}</strong></span>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm min-w-[760px]">
+          <thead>
+            <tr className="text-left text-[#4a5568] text-xs">
+              <th className="px-5 py-2 font-medium">Source</th>
+              <th className="px-3 py-2 font-medium text-right">Shipments</th>
+              <th className="px-3 py-2 font-medium text-right">Invoiced</th>
+              <th className="px-3 py-2 font-medium text-right">Received</th>
+              <th className="px-3 py-2 font-medium text-right">VAT in received</th>
+              <th className="px-3 py-2 font-medium text-right">Received excl. VAT</th>
+              <th className="px-5 py-2 font-medium text-right">With / without VAT</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr className="border-t border-[#f0ebe3]"><td colSpan={7} className="px-5 pt-3 pb-1 text-xs uppercase tracking-wide text-[#4a5568]">Customers</td></tr>
+            {CUSTOMER_SOURCES.map((k) => <Row key={k} label={k} t={inc.by.get(k)!} indent />)}
+            <Row label="Customers subtotal" t={inc.customers} strong />
+            <Row label="Agents" t={inc.by.get("Agent")!} />
+            <Row label="Total" t={inc.total} strong />
+          </tbody>
+        </table>
+      </div>
+      <p className="px-5 py-3 text-xs text-[#4a5568] border-t border-[#f0ebe3]">Courier means Express Courier shipments for customers. Agents are counted under Agents whatever service they use. "With / without VAT" counts shipments whose price included VAT, and those that didn't.</p>
     </div>
   );
 }
