@@ -345,7 +345,6 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
     loadAdminRates()
       .then((r) => {
         setRates(r);
-        setForm((f) => (f.rateId ? f : { ...f, rateId: r[0]?.id ?? "" }));
       })
       .catch((e) => setSubmitErr(e instanceof Error ? e.message : "Could not load rates."));
     loadFees().then(setFees).catch(() => { /* defaults */ });
@@ -403,12 +402,9 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
   const removePkg = (id: number) => setPkgs((l) => (l.length > 1 ? l.filter((p) => p.id !== id) : l));
   const packages = pkgs.map(toPackage);
 
-  // Pick the route's rate automatically: a city-to-city route if there is one, else the country route.
-  useEffect(() => {
-    const match = findRateFor(rates, { fromCode: form.originCountry, fromCity: form.originCity, toCode: form.destinationCountry, toCity: form.destinationCity });
-    if (match) setForm((f) => (f.rateId === match.id ? f : { ...f, rateId: match.id }));
-  }, [rates, form.originCountry, form.originCity, form.destinationCountry, form.destinationCity]);
-  const selectedRate = rates.find((r) => r.id === form.rateId);
+  // The route's price list is picked automatically: a city-to-city route if there is one, else the country route.
+  // No match means there is no listed price for this route (it is never borrowed from another route).
+  const selectedRate = findRateFor(rates, { fromCode: form.originCountry, fromCity: form.originCity, toCode: form.destinationCountry, toCity: form.destinationCity });
   const originCities = getCitiesForCountry(form.originCountry);
   const destinationCities = getCitiesForCountry(form.destinationCountry);
   const vatNow = useVatPercent();
@@ -494,7 +490,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
       </div>
       {printDoc && <PrintDocsDialog shipment={done} initial={printDoc} onClose={() => setPrintDoc(null)} />}
       {fromEnquiry && <p className="text-xs text-[#4a5568] mb-4">The enquiry from {fromEnquiry.name} has been marked as handled.</p>}
-      <button onClick={() => { setDone(null); setAccount(undefined); onClearEnquiry?.(); setForm({ ...blank, rateId: rates[0]?.id ?? "" }); setPkgs([newPkgRow(1)]); }} className="btn-gold px-6 py-2.5 text-sm rounded-sm">
+      <button onClick={() => { setDone(null); setAccount(undefined); onClearEnquiry?.(); setForm(blank); setPkgs([newPkgRow(1)]); }} className="btn-gold px-6 py-2.5 text-sm rounded-sm">
         Register Another
       </button>
     </div>
@@ -641,15 +637,22 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
             )}
           </div>
           <div>
-            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Rate / Route</label>
-            <select value={form.rateId} onChange={(e) => setForm({ ...form, rateId: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white">
-              {rates.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.route} ({ratePerKg(r, form.service, form.customerType) ? `₦${ratePerKg(r, form.service, form.customerType).toLocaleString()}/kg` : "no price set"})
-                </option>
-              ))}
-              <option value="">Custom / Not Listed</option>
-            </select>
+            <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Price used</label>
+            {selectedRate ? (
+              <div className="w-full px-3 py-2 border border-[#d4cbbf] text-sm rounded-sm bg-[#faf7f1] leading-tight" aria-label="Price used">
+                <div className="text-[#0B1929] truncate">{selectedRate.route}</div>
+                <div className="text-xs text-[#4a5568]">
+                  {ratePerKg(selectedRate, form.service, form.customerType)
+                    ? <>₦{ratePerKg(selectedRate, form.service, form.customerType).toLocaleString()}/kg · {form.service}</>
+                    : <span className="text-red-600">No {form.service} price on this route</span>}
+                </div>
+              </div>
+            ) : (
+              <div className="w-full px-3 py-2 border border-red-200 text-sm rounded-sm bg-red-50 leading-tight" aria-label="Price used">
+                <div className="text-red-700">No price for this route</div>
+                <div className="text-xs text-[#4a5568]">Add it in Rates &amp; Add-ons</div>
+              </div>
+            )}
           </div>
           <div>
             {/* ── ETA fix: store raw YYYY-MM-DD in etaRaw, format separately ── */}
@@ -819,7 +822,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
           </p>
         )}
         {!selectedRate && (
-          <p className="text-white/40 text-xs mt-2">Select a rate/route above to calculate pricing.</p>
+          <p className="text-white/40 text-xs mt-2">There's no price for {countryName(form.originCountry)} → {countryName(form.destinationCountry)} yet. Add the route in Rates &amp; Add-ons to calculate the price.</p>
         )}
       </div>
 
