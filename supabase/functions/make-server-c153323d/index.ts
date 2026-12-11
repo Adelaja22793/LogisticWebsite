@@ -2690,8 +2690,8 @@ app.post(`${P}/admin/shipments`, async (c) => {
       createdAt: new Date().toISOString(),
       steps: STEP_LABELS.map((label, i) => ({ label, done: i === 0, date: i === 0 ? todayLabel() : "—" })),
       estimatedPrice: num(b.estimatedPrice),
-      // Agents don't pay VAT.
-      ...(asCustomerType(b.customerType) === "agent"
+      // Agents don't pay VAT, and staff can mark any other shipment as VAT exempted.
+      ...(asCustomerType(b.customerType) === "agent" || b.vatExempt === true
         ? { vatPercent: 0, vatExempt: true }
         : { vatPercent: asVat(b.vatPercent) ?? await getVatPercent() }),
       ...(num(b.doorCharge) > 0 && { doorCharge: Math.round(num(b.doorCharge) * 100) / 100 }),

@@ -376,6 +376,9 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
     cartons: "", cartonsBig: "", crates: "", cratesBig: "",
     insure: false, declaredValue: "",
     services: [] as string[],
+    foodPrep: "", foodPrepNote: "",
+    otherCharges: [] as { label: string; amount: string }[],
+    vatExempt: false,
   };
 
   const [form, setForm] = useState(() => (fromEnquiry ? { ...blank, ...formFromEnquiry(fromEnquiry) } : blank));
@@ -420,14 +423,19 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
   const declared = Math.max(0, parseFloat(form.declaredValue) || 0);
   const insuranceAmount = form.insure && declared > 0 ? Math.round(Math.max(declared * fees.insurancePercent / 100, fees.insuranceMin) * 100) / 100 : 0;
   const naira0 = (n: number) => "₦" + Math.round(n).toLocaleString("en-NG");
+  const money = (v: string) => Math.max(0, Math.round((parseFloat(v) || 0) * 100) / 100);
+  const setOther = (i: number, patch: Partial<{ label: string; amount: string }>) =>
+    setForm((f) => ({ ...f, otherCharges: f.otherCharges.map((x, j) => (j === i ? { ...x, ...patch } : x)) }));
   const charges: ShipmentCharge[] = [
     ...packing.filter((x) => x.n > 0).map((x) => ({ label: `Packaging: ${x.n} ${x.one}${x.n > 1 ? "s" : ""} × ${naira0(x.price)}`, amount: x.n * x.price })),
     ...(insuranceAmount > 0 ? [{ label: `Cargo insurance (${fees.insurancePercent}% of ${naira0(declared)})`, amount: insuranceAmount }] : []),
     ...fees.services.filter((x) => form.services.includes(x.id)).map((x) => ({ label: x.label, amount: x.amount })),
+    { label: `Food drying / grinding${form.foodPrepNote.trim() ? ` (${form.foodPrepNote.trim()})` : ""}`, amount: money(form.foodPrep) },
+    ...form.otherCharges.map((x) => ({ label: x.label.trim() || "Other charge", amount: money(x.amount) })),
   ].filter((c) => c.amount > 0);
   const extraTotal = charges.reduce((n, c) => n + c.amount, 0);
   // Agents don't pay VAT.
-  const pricing = calcPrice(packages, form.service, selectedRate, form.customerType === "agent" ? 0 : vatNow, form.receiveBy === "door", extraTotal, form.customerType);
+  const pricing = calcPrice(packages, form.service, selectedRate, form.vatExempt ? 0 : vatNow, form.receiveBy === "door", extraTotal, form.customerType);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -455,6 +463,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
       location: form.location,
       estimatedPrice: pricing.total,
       vatPercent: pricing.vatPercent,
+      ...(form.vatExempt && { vatExempt: true }),
       ...(pricing.doorCharge > 0 && { doorCharge: pricing.doorCharge }),
       ...(form.senderAddress.trim() && { senderAddress: form.senderAddress.trim() }),
       receiver: { name: form.rName.trim(), phone: form.rPhone.trim(), ...(form.rEmail.trim() && { email: form.rEmail.trim() }), address: form.rAddress.trim() },
@@ -523,7 +532,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
               type="button"
               role="radio"
               aria-checked={form.customerType === t.id}
-              onClick={() => setForm({ ...form, customerType: t.id })}
+              onClick={() => setForm({ ...form, customerType: t.id, vatExempt: t.id === "agent" })}
               className={`px-4 py-2 text-sm border rounded-sm transition-colors ${form.customerType === t.id ? "bg-[#0B1929] text-white border-[#0B1929]" : "bg-white text-[#0B1929] border-[#d4cbbf] hover:border-[#C9A84C]"}`}
             >
               {t.label}
@@ -746,7 +755,23 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
           <ServiceOptions receiveBy={form.receiveBy} addOns={form.addOns} onChange={(v) => setForm({ ...form, ...v })} hideAddOns />
         </div>
         <div className="mb-4 border border-[#d4cbbf] bg-[#faf7f1] p-4 space-y-4">
-          <div className="text-xs text-[#4a5568] uppercase tracking-wide">Packaging, insurance &amp; services</div>
+          <div className="text-xs text-[#4a5568] uppercase tracking-wide">Charges</div>
+          <div>
+            <div className="text-xs text-[#4a5568] mb-1">Freight fee</div>
+            <div className="text-sm text-[#0B1929]">{selectedRate ? <><strong className="mono">{fmt(pricing.freight)}</strong> <span className="text-[#4a5568]">({pricing.chargeableKg} kg × {fmt(pricing.unitPrice)}/kg, from the route price)</span></> : <span className="text-[#4a5568]">Worked out from the route price once the route and weight are filled in.</span>}</div>
+          </div>
+          <div>
+            <div className="text-xs text-[#4a5568] mb-1">VAT</div>
+            <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="VAT">
+              {([[false, `Charged (${vatNow}%)`], [true, "Exempted"]] as const).map(([ex, name]) => (
+                <button key={name} type="button" role="radio" aria-checked={form.vatExempt === ex} onClick={() => setForm({ ...form, vatExempt: ex })}
+                  className={`px-4 py-2 text-sm border rounded-sm ${form.vatExempt === ex ? "bg-[#0B1929] text-white border-[#0B1929]" : "bg-white text-[#0B1929] border-[#d4cbbf] hover:border-[#C9A84C]"}`}>
+                  {name}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-[#4a5568] mt-1">Agents are exempted automatically. You can change it for any shipment.</p>
+          </div>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             {([
               ["cartons", "📦 Small cartons", fees.cartonPrice],
@@ -768,6 +793,29 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
               </label>
               <input type="number" min="0" step="any" inputMode="decimal" disabled={!form.insure} required={form.insure} value={form.declaredValue} onChange={(e) => setForm({ ...form, declaredValue: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white disabled:bg-[#f2efe9] disabled:opacity-60" placeholder="Value of the goods (₦)" aria-label="Value of the goods" />
             </div>
+          </div>
+          <div className="grid md:grid-cols-2 gap-4">
+            <div>
+              <label className="text-xs text-[#4a5568] block mb-1">🌾 Food drying / grinding (₦)</label>
+              <input type="number" min="0" step="any" inputMode="decimal" value={form.foodPrep} onChange={(e) => setForm({ ...form, foodPrep: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="0" aria-label="Food drying or grinding amount" />
+            </div>
+            <div>
+              <label className="text-xs text-[#4a5568] block mb-1">What was done (optional)</label>
+              <input value={form.foodPrepNote} maxLength={60} onChange={(e) => setForm({ ...form, foodPrepNote: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="e.g. Drying 10 kg pepper, grinding" aria-label="Food drying or grinding details" />
+            </div>
+          </div>
+          <div>
+            <div className="text-xs text-[#4a5568] mb-2">Other charges</div>
+            {form.otherCharges.map((x, i) => (
+              <div key={i} className="flex gap-2 mb-2">
+                <input value={x.label} maxLength={80} onChange={(e) => setOther(i, { label: e.target.value })} className="flex-1 min-w-0 px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="What the charge is for" aria-label={`Other charge ${i + 1} description`} />
+                <input type="number" min="0" step="any" inputMode="decimal" value={x.amount} onChange={(e) => setOther(i, { amount: e.target.value })} className="w-32 px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="₦ 0" aria-label={`Other charge ${i + 1} amount`} />
+                <button type="button" onClick={() => setForm((f) => ({ ...f, otherCharges: f.otherCharges.filter((_, j) => j !== i) }))} className="px-3 text-sm text-red-500 border border-[#d4cbbf] rounded-sm bg-white" aria-label={`Remove other charge ${i + 1}`}>✕</button>
+              </div>
+            ))}
+            {form.otherCharges.length < 10 && (
+              <button type="button" onClick={() => setForm((f) => ({ ...f, otherCharges: [...f.otherCharges, { label: "", amount: "" }] }))} className="text-sm text-[#0B1929] border border-dashed border-[#C9A84C] px-3 py-2 rounded-sm">+ Add a charge</button>
+            )}
           </div>
           {fees.services.length > 0 && (
             <div>
@@ -815,7 +863,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
             ["Freight", fmt(pricing.freight)],
             ...(pricing.doorCharge > 0 ? [[`Doorstep delivery (${fmt(pricing.doorPerKg)}/kg)`, fmt(pricing.doorCharge)]] : []),
             ...charges.map((c) => [c.label, fmt(c.amount)]),
-            [form.customerType === "agent" ? "No VAT (agent)" : vatLabel(pricing.vatPercent), fmt(pricing.vat)],
+            [form.vatExempt ? (form.customerType === "agent" ? "VAT exempted (agent)" : "VAT exempted") : vatLabel(pricing.vatPercent), fmt(pricing.vat)],
           ].map(([l, v]) => (
             <div key={l as string} className="flex justify-between text-sm">
               <span className="text-white/50">{l as string}</span>
