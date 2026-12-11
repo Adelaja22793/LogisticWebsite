@@ -26,7 +26,7 @@ export default function CityInput({ value, onChange, cities, required, placehold
       else if (l.split(/[\s(-]+/).some((w) => w.startsWith(q))) words.push(c);
       else if (l.includes(q)) contains.push(c);
     }
-    return [...starts, ...words, ...contains].slice(0, 8);
+    return [...starts, ...words, ...contains].slice(0, 40);
   }, [value, cities]);
 
   const show = open && matches.length > 0;

@@ -7,7 +7,7 @@ const toText = (n: number) => (n ? String(n) : "");
 
 export default function FeesManager() {
   const [fees, setFees] = useState<FeeSettings>(DEFAULT_FEES);
-  const [form, setForm] = useState({ carton: "", crate: "", pct: "", min: "" });
+  const [form, setForm] = useState({ carton: "", cartonBig: "", crate: "", crateBig: "", pct: "", min: "" });
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -15,7 +15,7 @@ export default function FeesManager() {
 
   const fill = (f: FeeSettings) => {
     setFees(f);
-    setForm({ carton: toText(f.cartonPrice), crate: toText(f.cratePrice), pct: toText(f.insurancePercent), min: toText(f.insuranceMin) });
+    setForm({ carton: toText(f.cartonPrice), cartonBig: toText(f.cartonBigPrice), crate: toText(f.cratePrice), crateBig: toText(f.crateBigPrice), pct: toText(f.insurancePercent), min: toText(f.insuranceMin) });
     setRows(f.services.map((x, i) => ({ ...x, key: `${x.id}-${i}` })));
   };
   useEffect(() => {
@@ -30,7 +30,8 @@ export default function FeesManager() {
       if (!Number.isFinite(pct) || pct < 0 || pct > 100) throw new Error("Insurance must be between 0 and 100%.");
       if (rows.some((r) => !r.label.trim())) throw new Error("Give every service a name, or remove it.");
       const saved = await saveFees({
-        cartonPrice: Number(form.carton || 0), cratePrice: Number(form.crate || 0),
+        cartonPrice: Number(form.carton || 0), cartonBigPrice: Number(form.cartonBig || 0),
+        cratePrice: Number(form.crate || 0), crateBigPrice: Number(form.crateBig || 0),
         insurancePercent: pct, insuranceMin: Number(form.min || 0),
         services: rows.map(({ key: _k, ...x }) => ({ ...x, label: x.label.trim(), amount: Number(x.amount) || 0 })),
       });
@@ -59,8 +60,10 @@ export default function FeesManager() {
             <div className="border border-[#d4cbbf] bg-[#F5F0E8]/60 p-4">
               <div className="text-sm font-semibold text-[#0B1929] mb-3">📦 Packaging</div>
               <div className="grid grid-cols-2 gap-3">
-                <div><label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Price per carton</label>{money(form.carton, (v) => setForm((f) => ({ ...f, carton: v })), "Price per carton")}</div>
-                <div><label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Price per crate</label>{money(form.crate, (v) => setForm((f) => ({ ...f, crate: v })), "Price per crate")}</div>
+                <div><label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Small carton</label>{money(form.carton, (v) => setForm((f) => ({ ...f, carton: v })), "Price per small carton")}</div>
+                <div><label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Big carton</label>{money(form.cartonBig, (v) => setForm((f) => ({ ...f, cartonBig: v })), "Price per big carton")}</div>
+                <div><label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Small crate</label>{money(form.crate, (v) => setForm((f) => ({ ...f, crate: v })), "Price per small crate")}</div>
+                <div><label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Big crate</label>{money(form.crateBig, (v) => setForm((f) => ({ ...f, crateBig: v })), "Price per big crate")}</div>
               </div>
             </div>
             <div className="border border-[#d4cbbf] bg-[#F5F0E8]/60 p-4">

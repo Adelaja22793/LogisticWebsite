@@ -6,6 +6,9 @@ import { projectId, publicAnonKey } from "../utils/supabase/info";
 export type SiteContact = {
   phone: string;
   whatsapp: string;
+  /** Optional second numbers, shown beside the first ones. */
+  phone2: string;
+  whatsapp2: string;
   email: string;
   address: string;
   hours: string;
@@ -27,6 +30,8 @@ export type SiteContact = {
 export const DEFAULT_CONTACT: SiteContact = {
   phone: "+234 800 HAMSY-G",
   whatsapp: "",
+  phone2: "",
+  whatsapp2: "",
   email: "info@hamsygglobal.com",
   address: "Lagos, Nigeria",
   hours: "Mon – Sat, 8am – 6pm WAT",
@@ -40,6 +45,11 @@ export const DEFAULT_CONTACT: SiteContact = {
   linkedin: "",
   youtube: "",
 };
+
+/** The company's phone numbers (first, then the optional second), without blanks. */
+export const phoneList = (c: Pick<SiteContact, "phone" | "phone2">) => [c.phone, c.phone2].map((x) => (x ?? "").trim()).filter(Boolean);
+/** The company's WhatsApp numbers (first, then the optional second), without blanks. */
+export const whatsappList = (c: Pick<SiteContact, "whatsapp" | "whatsapp2">) => [c.whatsapp, c.whatsapp2].map((x) => (x ?? "").trim()).filter(Boolean);
 
 export type SocialKey = "facebook" | "instagram" | "x" | "tiktok" | "linkedin" | "youtube";
 

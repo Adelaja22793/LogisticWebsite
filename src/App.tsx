@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import BrandLogo from "./BrandLogo";
-import { useSiteContact, telHref, activeSocials } from "./siteContact";
+import { useSiteContact, telHref, activeSocials, phoneList, whatsappList } from "./siteContact";
 import SocialLinks from "./SocialLinks";
 import { waNumber } from "./whatsapp";
 import AdminPanel from "./AdminPanel";
@@ -669,8 +669,8 @@ function ContactSection({ onModal }: { onModal: (m: Modal) => void }) {
           <div className="space-y-6 mb-10">
             {([
               { label: "Email", value: contact.email, icon: "✉", href: `mailto:${contact.email}` },
-              { label: "Phone", value: contact.phone, icon: "📞", href: telHref(contact.phone) },
-              ...(waNumber(contact.whatsapp) ? [{ label: "WhatsApp", value: contact.whatsapp, icon: "💬", href: `https://wa.me/${waNumber(contact.whatsapp)}` }] : []),
+              ...phoneList(contact).map((p, i) => ({ label: i ? "Phone 2" : "Phone", value: p, icon: "📞", href: telHref(p) })),
+              ...whatsappList(contact).filter((w) => waNumber(w)).map((w, i) => ({ label: i ? "WhatsApp 2" : "WhatsApp", value: w, icon: "💬", href: `https://wa.me/${waNumber(w)}` })),
               { label: "Office", value: contact.address, icon: "📍", href: "" },
               ...(contact.hours ? [{ label: "Hours", value: contact.hours, icon: "🕐", href: "" }] : []),
             ] as { label: string; value: string; icon: string; href: string }[]).map((c) => (
@@ -826,8 +826,8 @@ function Footer({ onNav, onAdmin }: { onNav: (p: NavPage) => void; onAdmin?: () 
             <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-5">Contact</div>
             <div className="space-y-2.5 text-white/50 text-sm">
               <div><a href={`mailto:${contact.email}`} className="hover:text-white break-all">{contact.email}</a></div>
-              <div>{telHref(contact.phone) ? <a href={telHref(contact.phone)} className="hover:text-white">{contact.phone}</a> : contact.phone}</div>
-              {waNumber(contact.whatsapp) && <div><a href={`https://wa.me/${waNumber(contact.whatsapp)}`} target="_blank" rel="noopener noreferrer" className="hover:text-white">WhatsApp: {contact.whatsapp}</a></div>}
+              {phoneList(contact).map((p) => <div key={p}>{telHref(p) ? <a href={telHref(p)} className="hover:text-white">{p}</a> : p}</div>)}
+              {whatsappList(contact).filter((w) => waNumber(w)).map((w) => <div key={w}><a href={`https://wa.me/${waNumber(w)}`} target="_blank" rel="noopener noreferrer" className="hover:text-white">WhatsApp: {w}</a></div>)}
               <div className="whitespace-pre-line">{contact.address}</div>
               {contact.hours && <div className="text-[#C9A84C] text-xs mt-4">{contact.hours}</div>}
             </div>
@@ -952,7 +952,7 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
     // How the cargo reaches us: brought to the office, or collected from the customer.
     collect: "" as "" | "dropoff" | "collect",
     pickupAddress: "",
-    cartons: "", crates: "",
+    cartons: "", cartonsBig: "", crates: "", cratesBig: "",
     insure: false, declaredValue: "",
     services: [] as string[],
   });
@@ -1008,14 +1008,18 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
   const doorCharge = Math.round(billedKg * doorPerKg * 100) / 100;
   // Packaging, insurance and other services, priced like the staff Register Shipment form.
   const naira0 = (n: number) => "₦" + Math.round(n).toLocaleString("en-NG");
-  const cartons = Math.max(0, parseInt(form.cartons) || 0);
-  const crates = Math.max(0, parseInt(form.crates) || 0);
+  const count = (v: string) => Math.max(0, parseInt(v) || 0);
+  const packing = [
+    { key: "cartons", n: count(form.cartons), one: "small carton", price: fees.cartonPrice },
+    { key: "cartonsBig", n: count(form.cartonsBig), one: "big carton", price: fees.cartonBigPrice },
+    { key: "crates", n: count(form.crates), one: "small crate", price: fees.cratePrice },
+    { key: "cratesBig", n: count(form.cratesBig), one: "big crate", price: fees.crateBigPrice },
+  ] as const;
   const declared = Math.max(0, parseFloat(form.declaredValue) || 0);
   const insuranceAmount = form.insure && declared > 0 ? Math.round(Math.max(declared * fees.insurancePercent / 100, fees.insuranceMin) * 100) / 100 : 0;
   const pickedServices = fees.services.filter((x) => form.services.includes(x.id));
   const charges = [
-    ...(cartons > 0 ? [{ label: `${cartons} carton${cartons > 1 ? "s" : ""} × ${naira0(fees.cartonPrice)}`, amount: cartons * fees.cartonPrice }] : []),
-    ...(crates > 0 ? [{ label: `${crates} crate${crates > 1 ? "s" : ""} × ${naira0(fees.cratePrice)}`, amount: crates * fees.cratePrice }] : []),
+    ...packing.filter((x) => x.n > 0).map((x) => ({ label: `${x.n} ${x.one}${x.n > 1 ? "s" : ""} × ${naira0(x.price)}`, amount: x.n * x.price })),
     ...(insuranceAmount > 0 ? [{ label: `Insurance (${fees.insurancePercent}% of ${naira0(declared)})`, amount: insuranceAmount }] : []),
     ...pickedServices.map((x) => ({ label: x.label, amount: x.amount })),
   ].filter((c) => c.amount > 0);
@@ -1060,8 +1064,7 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
         receiveBy: form.receiveBy === "door" ? "Doorstep delivery" : form.receiveBy === "pickup" ? "Office pick-up" : "",
         ...(form.service === "Express Courier" && { courier: form.courier }),
         pickup: form.collect === "collect" ? `Please collect from: ${form.pickupAddress.trim()}` : form.collect === "dropoff" ? "Customer will drop it at the office" : "",
-        ...(cartons > 0 && { cartons: String(cartons) }),
-        ...(crates > 0 && { crates: String(crates) }),
+        ...Object.fromEntries(packing.filter((x) => x.n > 0).map((x) => [x.key, String(x.n)])),
         ...(declared > 0 && { declaredValue: naira0(declared) }),
         ...(form.insure && declared > 0 && { insurance: `Yes, insure it (${naira0(insuranceAmount)})` }),
         ...(pickedServices.length > 0 && { extraServices: pickedServices.map((x) => x.label).join(", ") }),
@@ -1179,7 +1182,7 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
                 </div>
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                   <div>
-                    <label className={label}>Quantity (pcs) *</label>
+                    <label className={label}>Number of boxes / pieces *</label>
                     <input required type="number" min="1" value={p.quantity} onChange={(e) => updatePkg(p.id, { quantity: e.target.value })} className={`${input} bg-white`} />
                   </div>
                   <div>
@@ -1273,15 +1276,19 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
         <div>
           <div className={section}>Packaging, insurance &amp; extras</div>
           <div className="border border-[#d4cbbf] bg-[#faf7f1] p-4 space-y-4">
+            <div className="text-xs text-[#4a5568]">Cartons and crates we supply</div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {packing.map((x) => {
+                const name = `${x.key.startsWith("carton") ? "📦" : "🪵"} ${x.one[0].toUpperCase()}${x.one.slice(1)}s`;
+                return (
+                  <div key={x.key}>
+                    <label className="text-xs text-[#4a5568] block mb-1">{name} <span className="text-[#9a7b2e] whitespace-nowrap">({naira0(x.price)} each)</span></label>
+                    <input type="number" min="0" step="1" inputMode="numeric" value={form[x.key]} onChange={(e) => set({ [x.key]: e.target.value })} className={`${input} bg-white`} placeholder="0" aria-label={name.slice(3)} />
+                  </div>
+                );
+              })}
+            </div>
             <div className="grid sm:grid-cols-3 gap-3">
-              <div>
-                <label className="text-xs text-[#4a5568] block mb-1">📦 Cartons we supply <span className="text-[#9a7b2e]">({naira0(fees.cartonPrice)} each)</span></label>
-                <input type="number" min="0" step="1" inputMode="numeric" value={form.cartons} onChange={(e) => set({ cartons: e.target.value })} className={`${input} bg-white`} placeholder="0" aria-label="Cartons" />
-              </div>
-              <div>
-                <label className="text-xs text-[#4a5568] block mb-1">🪵 Crates we supply <span className="text-[#9a7b2e]">({naira0(fees.cratePrice)} each)</span></label>
-                <input type="number" min="0" step="1" inputMode="numeric" value={form.crates} onChange={(e) => set({ crates: e.target.value })} className={`${input} bg-white`} placeholder="0" aria-label="Crates" />
-              </div>
               <div>
                 <label className="text-xs text-[#4a5568] block mb-1">💰 Value of the goods (₦)</label>
                 <input type="number" min="0" step="any" inputMode="decimal" required={form.insure} value={form.declaredValue} onChange={(e) => set({ declaredValue: e.target.value })} className={`${input} bg-white`} placeholder="e.g. 250000" aria-label="Value of the goods" />
@@ -1562,7 +1569,7 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset, prefill }: {
           <div>
             <div className="serif text-lg text-[#0B1929] font-bold mb-0.5">Hamsy-G Global Logistics LTD</div>
             <div className="text-[#4a5568] text-xs whitespace-pre-line">{contact.address}</div>
-            <div className="text-[#4a5568] text-xs">{contact.email} · {contact.phone}</div>
+            <div className="text-[#4a5568] text-xs">{[contact.email, ...phoneList(contact)].join(" · ")}</div>
           </div>
           <div className="text-right">
             <div className="text-[#C9A84C] text-xs tracking-widest uppercase font-medium">Tax Invoice</div>

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { PodViewer, podDate } from "./ProofOfDelivery";
 import { downloadReceiptPdf } from "./receiptPdf";
-import { useSiteContact, telHref } from "./siteContact";
+import { useSiteContact, telHref, phoneList, whatsappList } from "./siteContact";
 import { waNumber, whatsAppLink } from "./whatsapp";
 import {
   Shipment,
@@ -820,8 +820,8 @@ export default function ClientPortal({
           <div className="bg-white border border-[#d4cbbf] p-6 text-sm space-y-2">
             <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-2">Contact our office</div>
             <div><span className="text-[#4a5568]">Email: </span><a href={`mailto:${contact.email}`} className="text-[#0B1929] underline">{contact.email}</a></div>
-            <div><span className="text-[#4a5568]">Phone: </span>{telHref(contact.phone) ? <a href={telHref(contact.phone)} className="text-[#0B1929] underline">{contact.phone}</a> : contact.phone}</div>
-            {waNumber(contact.whatsapp) && <div><span className="text-[#4a5568]">WhatsApp: </span><a href={`https://wa.me/${waNumber(contact.whatsapp)}`} target="_blank" rel="noopener noreferrer" className="text-[#0B1929] underline">{contact.whatsapp}</a></div>}
+            <div><span className="text-[#4a5568]">Phone: </span>{phoneList(contact).map((p, i) => <span key={p}>{i > 0 && " · "}{telHref(p) ? <a href={telHref(p)} className="text-[#0B1929] underline">{p}</a> : p}</span>)}</div>
+            {whatsappList(contact).some((w) => waNumber(w)) && <div><span className="text-[#4a5568]">WhatsApp: </span>{whatsappList(contact).filter((w) => waNumber(w)).map((w, i) => <span key={w}>{i > 0 && " · "}<a href={`https://wa.me/${waNumber(w)}`} target="_blank" rel="noopener noreferrer" className="text-[#0B1929] underline">{w}</a></span>)}</div>}
             <div className="whitespace-pre-line"><span className="text-[#4a5568]">Office: </span>{contact.address}</div>
             {contact.hours && <div><span className="text-[#4a5568]">Hours: </span>{contact.hours}</div>}
             <p className="text-xs text-[#4a5568] pt-2">Please quote your shipment reference (e.g. HGG-2026-AB12CD) when you contact us.</p>

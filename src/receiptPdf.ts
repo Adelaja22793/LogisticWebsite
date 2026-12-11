@@ -1,5 +1,5 @@
 import logo from "./assets/logo-128.png";
-import { getSiteContact } from "./siteContact";
+import { getSiteContact, phoneList } from "./siteContact";
 import type { Shipment } from "./adminStore";
 
 // jsPDF's built-in fonts have no ₦ sign, so amounts are written as "NGN 1,234.00".
@@ -45,7 +45,7 @@ export async function downloadReceiptPdf(s: Shipment): Promise<void> {
   doc.setTextColor(...gold);
   doc.text("Your Path to Smooth Deliveries", M + 25, 21);
   doc.setTextColor(255, 255, 255);
-  doc.text([c.email, c.phone].filter(Boolean).join("  ·  "), M + 25, 27);
+  doc.text([c.email, ...phoneList(c)].filter(Boolean).join("  ·  "), M + 25, 27);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(13);
   doc.setTextColor(...gold);
@@ -131,7 +131,7 @@ export async function downloadReceiptPdf(s: Shipment): Promise<void> {
   doc.setTextColor(...grey);
   const foot = [
     "Thank you for shipping with Hamsy-G Global Logistics.",
-    [c.address?.replace(/\n/g, ", "), c.phone, c.email].filter(Boolean).join("  ·  "),
+    [c.address?.replace(/\n/g, ", "), ...phoneList(c), c.email].filter(Boolean).join("  ·  "),
     `Receipt generated ${new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}.`,
   ];
   doc.text(foot, W / 2, 280, { align: "center" });

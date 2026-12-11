@@ -488,16 +488,23 @@ export async function saveRates(rates: ShippingRate[]): Promise<ShippingRate[]> 
 // ─── Packaging & service fees ─────────────────────────────────────────────────
 
 export type ServiceFee = { id: string; label: string; amount: number };
-export type FeeSettings = { cartonPrice: number; cratePrice: number; insurancePercent: number; insuranceMin: number; services: ServiceFee[] };
-export const DEFAULT_FEES: FeeSettings = { cartonPrice: 2000, cratePrice: 2000, insurancePercent: 2, insuranceMin: 0, services: [] };
+/** cartonPrice / cratePrice are the small sizes. */
+export type FeeSettings = { cartonPrice: number; cartonBigPrice: number; cratePrice: number; crateBigPrice: number; insurancePercent: number; insuranceMin: number; services: ServiceFee[] };
+export const DEFAULT_FEES: FeeSettings = { cartonPrice: 2000, cartonBigPrice: 2000, cratePrice: 2000, crateBigPrice: 2000, insurancePercent: 2, insuranceMin: 0, services: [] };
 
 /** The same prices for the public booking form (no sign-in needed). */
+/** Big carton/crate prices fall back to the small ones until the owner sets them. */
+function withFeeDefaults(v: Partial<FeeSettings> | undefined): FeeSettings {
+  const f = { ...DEFAULT_FEES, ...(v ?? {}) };
+  return { ...f, cartonBigPrice: v?.cartonBigPrice ?? f.cartonPrice, crateBigPrice: v?.crateBigPrice ?? f.cratePrice };
+}
+
 export async function loadPublicFees(): Promise<FeeSettings> {
-  return { ...DEFAULT_FEES, ...(await request<{ fees: FeeSettings }>("/fees")).fees };
+  return withFeeDefaults((await request<{ fees: Partial<FeeSettings> }>("/fees")).fees);
 }
 
 export async function loadFees(): Promise<FeeSettings> {
-  return { ...DEFAULT_FEES, ...(await request<{ fees: FeeSettings }>("/admin/fees", {}, true)).fees };
+  return withFeeDefaults((await request<{ fees: Partial<FeeSettings> }>("/admin/fees", {}, true)).fees);
 }
 
 export async function saveFees(fees: FeeSettings): Promise<FeeSettings> {

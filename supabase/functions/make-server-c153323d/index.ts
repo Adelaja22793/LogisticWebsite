@@ -190,12 +190,14 @@ function sanitizeCharges(v: unknown): ShipmentCharge[] {
 
 // ─── Packaging & service fees (set by staff in admin → Rates & Add-ons) ───────
 type ServiceFee = { id: string; label: string; amount: number };
-type FeeSettings = { cartonPrice: number; cratePrice: number; insurancePercent: number; insuranceMin: number; services: ServiceFee[] };
+// cartonPrice / cratePrice are the small sizes; the Big prices default to them until set.
+type FeeSettings = { cartonPrice: number; cartonBigPrice: number; cratePrice: number; crateBigPrice: number; insurancePercent: number; insuranceMin: number; services: ServiceFee[] };
 const FEES_KEY = "settings:fees";
-const DEFAULT_FEES: FeeSettings = { cartonPrice: 2000, cratePrice: 2000, insurancePercent: 2, insuranceMin: 0, services: [] };
+const DEFAULT_FEES: FeeSettings = { cartonPrice: 2000, cartonBigPrice: 2000, cratePrice: 2000, crateBigPrice: 2000, insurancePercent: 2, insuranceMin: 0, services: [] };
 async function getFees(): Promise<FeeSettings> {
   const v = (await kv.get(FEES_KEY)) as Partial<FeeSettings> | undefined;
-  return { ...DEFAULT_FEES, ...(v ?? {}) };
+  const f = { ...DEFAULT_FEES, ...(v ?? {}) };
+  return { ...f, cartonBigPrice: v?.cartonBigPrice ?? f.cartonPrice, crateBigPrice: v?.crateBigPrice ?? f.cratePrice };
 }
 
 type ReceiveBy = "door" | "pickup";
@@ -676,13 +678,15 @@ app.get(`${P}/health`, (c) => c.json({ status: "ok" }));
 const CONTACT_KEY = "settings:contact";
 type SiteContact = {
   phone: string; whatsapp: string; email: string; address: string; hours: string;
+  // Optional second numbers.
+  phone2: string; whatsapp2: string;
   // Bank account customers can pay into by transfer (all optional).
   bankName: string; accountName: string; accountNumber: string;
   // Social media accounts: a link or an @handle (all optional).
   facebook: string; instagram: string; x: string; tiktok: string; linkedin: string; youtube: string;
 };
 const CONTACT_LABELS: Record<keyof SiteContact, string> = {
-  phone: "Phone", whatsapp: "WhatsApp", email: "Email", address: "Address", hours: "Opening hours",
+  phone: "Phone", whatsapp: "WhatsApp", phone2: "Second phone", whatsapp2: "Second WhatsApp", email: "Email", address: "Address", hours: "Opening hours",
   bankName: "Bank", accountName: "Account name", accountNumber: "Account number",
   facebook: "Facebook", instagram: "Instagram", x: "X (Twitter)", tiktok: "TikTok", linkedin: "LinkedIn", youtube: "YouTube",
 };
@@ -771,7 +775,7 @@ const ENQUIRY_FIELDS: Record<EnquiryType, Record<string, string>> = {
     packages: "Packages", totals: "Totals",
     chargeableWeight: "Chargeable weight", estimate: "Website estimate", cargo: "Cargo description", notes: "Additional notes",
     receiveBy: "Delivery option", addOns: "Extra services", receiver: "Receiver",
-    courier: "Courier", pickup: "Collection", cartons: "Cartons", crates: "Crates",
+    courier: "Courier", pickup: "Collection", cartons: "Small cartons", cartonsBig: "Big cartons", crates: "Small crates", cratesBig: "Big crates",
     declaredValue: "Value of goods", insurance: "Insurance", extraServices: "Other services", agreed: "Prohibited items",
   },
   quote: { service: "Service", route: "Route", weight: "Weight (kg)", cargo: "Cargo description" },
@@ -2607,6 +2611,8 @@ app.put(`${P}/admin/site-contact`, async (c) => {
     const next: SiteContact = {
       phone: str(b.phone, 60),
       whatsapp: str(b.whatsapp, 60),
+      phone2: str(b.phone2, 60),
+      whatsapp2: str(b.whatsapp2, 60),
       email: str(b.email, 200),
       address: str(b.address, 300),
       hours: str(b.hours, 120),
@@ -3008,11 +3014,13 @@ app.put(`${P}/admin/fees`, async (c) => {
       .map((x: any, i: number) => ({ id: str(x?.id, 40) || `s-${Date.now().toString(36)}-${i}`, label: str(x?.label, 80), amount: money(x?.amount) }))
       .filter((x: ServiceFee) => x.label);
     const before = await getFees();
-    const next: FeeSettings = { cartonPrice: money(f.cartonPrice), cratePrice: money(f.cratePrice), insurancePercent: Math.round(pct * 100) / 100, insuranceMin: money(f.insuranceMin), services };
+    const next: FeeSettings = { cartonPrice: money(f.cartonPrice), cartonBigPrice: money(f.cartonBigPrice ?? f.cartonPrice), cratePrice: money(f.cratePrice), crateBigPrice: money(f.crateBigPrice ?? f.cratePrice), insurancePercent: Math.round(pct * 100) / 100, insuranceMin: money(f.insuranceMin), services };
     await kv.set(FEES_KEY, next);
     const changes = [
-      ...(before.cartonPrice !== next.cartonPrice ? [changeLine("Carton", fmtNaira(before.cartonPrice), fmtNaira(next.cartonPrice))] : []),
-      ...(before.cratePrice !== next.cratePrice ? [changeLine("Crate", fmtNaira(before.cratePrice), fmtNaira(next.cratePrice))] : []),
+      ...(before.cartonPrice !== next.cartonPrice ? [changeLine("Small carton", fmtNaira(before.cartonPrice), fmtNaira(next.cartonPrice))] : []),
+      ...(before.cartonBigPrice !== next.cartonBigPrice ? [changeLine("Big carton", fmtNaira(before.cartonBigPrice), fmtNaira(next.cartonBigPrice))] : []),
+      ...(before.cratePrice !== next.cratePrice ? [changeLine("Small crate", fmtNaira(before.cratePrice), fmtNaira(next.cratePrice))] : []),
+      ...(before.crateBigPrice !== next.crateBigPrice ? [changeLine("Big crate", fmtNaira(before.crateBigPrice), fmtNaira(next.crateBigPrice))] : []),
       ...(before.insurancePercent !== next.insurancePercent ? [changeLine("Insurance", `${before.insurancePercent}%`, `${next.insurancePercent}%`)] : []),
       ...(before.insuranceMin !== next.insuranceMin ? [changeLine("Minimum insurance", fmtNaira(before.insuranceMin), fmtNaira(next.insuranceMin))] : []),
       ...(JSON.stringify(before.services) !== JSON.stringify(next.services) ? [`Other services: ${next.services.map((x) => `${x.label} ${fmtNaira(x.amount)}`).join(", ") || "none"}`] : []),

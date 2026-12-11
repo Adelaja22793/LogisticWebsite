@@ -317,6 +317,8 @@ function formFromEnquiry(e: SavedEnquiry) {
     ...(e.receiverInfo && { rName: e.receiverInfo.name, rPhone: e.receiverInfo.phone, rEmail: e.receiverInfo.email || "", rAddress: e.receiverInfo.address }),
     ...(e.details.cartons && { cartons: e.details.cartons }),
     ...(e.details.crates && { crates: e.details.crates }),
+    ...(e.details.cartonsBig && { cartonsBig: e.details.cartonsBig }),
+    ...(e.details.cratesBig && { cratesBig: e.details.cratesBig }),
     ...(e.details.declaredValue && { declaredValue: e.details.declaredValue.replace(/[^\d.]/g, "") }),
     ...(e.details.insurance && { insure: true }),
   };
@@ -371,7 +373,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
     rateId: "",
     senderAddress: "",
     rName: "", rPhone: "", rEmail: "", rAddress: "",
-    cartons: "", crates: "",
+    cartons: "", cartonsBig: "", crates: "", cratesBig: "",
     insure: false, declaredValue: "",
     services: [] as string[],
   };
@@ -408,14 +410,18 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
   const originCities = getCitiesForCountry(form.originCountry);
   const destinationCities = getCitiesForCountry(form.destinationCountry);
   const vatNow = useVatPercent();
-  const cartons = Math.max(0, parseInt(form.cartons) || 0);
-  const crates = Math.max(0, parseInt(form.crates) || 0);
+  const count = (v: string) => Math.max(0, parseInt(v) || 0);
+  const packing = [
+    { n: count(form.cartons), one: "small carton", price: fees.cartonPrice },
+    { n: count(form.cartonsBig), one: "big carton", price: fees.cartonBigPrice },
+    { n: count(form.crates), one: "small crate", price: fees.cratePrice },
+    { n: count(form.cratesBig), one: "big crate", price: fees.crateBigPrice },
+  ];
   const declared = Math.max(0, parseFloat(form.declaredValue) || 0);
   const insuranceAmount = form.insure && declared > 0 ? Math.round(Math.max(declared * fees.insurancePercent / 100, fees.insuranceMin) * 100) / 100 : 0;
   const naira0 = (n: number) => "₦" + Math.round(n).toLocaleString("en-NG");
   const charges: ShipmentCharge[] = [
-    ...(cartons > 0 ? [{ label: `Packaging: ${cartons} carton${cartons > 1 ? "s" : ""} × ${naira0(fees.cartonPrice)}`, amount: cartons * fees.cartonPrice }] : []),
-    ...(crates > 0 ? [{ label: `Packaging: ${crates} crate${crates > 1 ? "s" : ""} × ${naira0(fees.cratePrice)}`, amount: crates * fees.cratePrice }] : []),
+    ...packing.filter((x) => x.n > 0).map((x) => ({ label: `Packaging: ${x.n} ${x.one}${x.n > 1 ? "s" : ""} × ${naira0(x.price)}`, amount: x.n * x.price })),
     ...(insuranceAmount > 0 ? [{ label: `Cargo insurance (${fees.insurancePercent}% of ${naira0(declared)})`, amount: insuranceAmount }] : []),
     ...fees.services.filter((x) => form.services.includes(x.id)).map((x) => ({ label: x.label, amount: x.amount })),
   ].filter((c) => c.amount > 0);
@@ -698,7 +704,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
               </div>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div>
-                  <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Pieces (pcs) *</label>
+                  <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Number of boxes / pieces *</label>
                   <input required type="number" min="1" value={p.quantity} onChange={(e) => updatePkg(p.id, { quantity: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" />
                 </div>
                 <div>
@@ -741,15 +747,20 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
         </div>
         <div className="mb-4 border border-[#d4cbbf] bg-[#faf7f1] p-4 space-y-4">
           <div className="text-xs text-[#4a5568] uppercase tracking-wide">Packaging, insurance &amp; services</div>
-          <div className="grid md:grid-cols-3 gap-4">
-            <div>
-              <label className="text-xs text-[#4a5568] block mb-1">📦 Cartons <span className="text-[#9a7b2e]">({naira0(fees.cartonPrice)} each)</span></label>
-              <input type="number" min="0" step="1" inputMode="numeric" value={form.cartons} onChange={(e) => setForm({ ...form, cartons: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="0" />
-            </div>
-            <div>
-              <label className="text-xs text-[#4a5568] block mb-1">🪵 Crates <span className="text-[#9a7b2e]">({naira0(fees.cratePrice)} each)</span></label>
-              <input type="number" min="0" step="1" inputMode="numeric" value={form.crates} onChange={(e) => setForm({ ...form, crates: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="0" />
-            </div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            {([
+              ["cartons", "📦 Small cartons", fees.cartonPrice],
+              ["cartonsBig", "📦 Big cartons", fees.cartonBigPrice],
+              ["crates", "🪵 Small crates", fees.cratePrice],
+              ["cratesBig", "🪵 Big crates", fees.crateBigPrice],
+            ] as const).map(([key, name, price]) => (
+              <div key={key}>
+                <label className="text-xs text-[#4a5568] block mb-1">{name} <span className="text-[#9a7b2e] whitespace-nowrap">({naira0(price)} each)</span></label>
+                <input type="number" min="0" step="1" inputMode="numeric" value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" placeholder="0" aria-label={name.slice(3)} />
+              </div>
+            ))}
+          </div>
+          <div className="grid md:grid-cols-2 gap-4">
             <div>
               <label className="flex items-center gap-2 text-xs text-[#4a5568] mb-1 cursor-pointer">
                 <input type="checkbox" className="w-4 h-4 accent-[#C9A84C]" checked={form.insure} onChange={(e) => setForm({ ...form, insure: e.target.checked })} />
@@ -985,6 +996,7 @@ function SiteContactEditor() {
   const input = "w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white focus:outline-none focus:border-[#C9A84C]";
   const label = "text-xs text-[#4a5568] uppercase tracking-wide block mb-1";
   const wa = waNumber(form.whatsapp);
+  const wa2 = waNumber(form.whatsapp2);
   const badSocial = SOCIALS.some((so) => !!(form[so.key] ?? "").trim() && !socialUrl(so.key, form[so.key]));
   return (
     <div className="grid lg:grid-cols-[1fr_320px] gap-6">
@@ -1002,6 +1014,15 @@ function SiteContactEditor() {
             <label className={label}>WhatsApp number</label>
             <input value={form.whatsapp} onChange={(e) => set("whatsapp", e.target.value)} className={input} placeholder="Optional, e.g. +234 803 123 4567" />
             {form.whatsapp.trim() && !wa && <p className="text-xs text-red-500 mt-1">Enter the full number, e.g. +234 803 123 4567.</p>}
+          </div>
+          <div>
+            <label className={label}>Second phone number</label>
+            <input value={form.phone2 ?? ""} onChange={(e) => set("phone2", e.target.value)} className={input} placeholder="Optional" />
+          </div>
+          <div>
+            <label className={label}>Second WhatsApp number</label>
+            <input value={form.whatsapp2 ?? ""} onChange={(e) => set("whatsapp2", e.target.value)} className={input} placeholder="Optional" />
+            {(form.whatsapp2 ?? "").trim() && !wa2 && <p className="text-xs text-red-500 mt-1">Enter the full number, e.g. +234 803 123 4567.</p>}
           </div>
         </div>
         <div>
@@ -1055,7 +1076,7 @@ function SiteContactEditor() {
           </div>
         </div>
         {msg && <p className={`text-sm ${msg.ok ? "text-green-700" : "text-red-500"}`}>{msg.ok ? "✓ " : ""}{msg.text}</p>}
-        <button type="submit" disabled={saving || !touched || (!!form.whatsapp.trim() && !wa) || badSocial} className="btn-gold px-6 py-3 text-sm rounded-sm font-semibold disabled:opacity-50">
+        <button type="submit" disabled={saving || !touched || (!!form.whatsapp.trim() && !wa) || (!!(form.whatsapp2 ?? "").trim() && !wa2) || badSocial} className="btn-gold px-6 py-3 text-sm rounded-sm font-semibold disabled:opacity-50">
           {saving ? "Saving…" : "Save Details"}
         </button>
       </form>
@@ -1064,7 +1085,9 @@ function SiteContactEditor() {
         <div className="space-y-2.5 text-white/70 text-sm">
           <div>{form.email || "—"}</div>
           <div>{form.phone || "—"}</div>
+          {(form.phone2 ?? "").trim() && <div>{form.phone2}</div>}
           {wa && <div>WhatsApp: +{wa}</div>}
+          {wa2 && <div>WhatsApp: +{wa2}</div>}
           <div className="whitespace-pre-line">{form.address || "—"}</div>
           {form.hours && <div className="text-[#C9A84C] text-xs mt-4">{form.hours}</div>}
         </div>
