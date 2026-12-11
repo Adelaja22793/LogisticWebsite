@@ -217,7 +217,8 @@ function sanitizeCosts(v: unknown): ShipmentCost[] {
 
 /** Staff see shipments without costs; owners see everything. */
 function staffView(c: any, s: Shipment): Shipment {
-  if (c.get("session")?.role === "owner") return s;
+  const role = c.get("session")?.role;
+  if (role === "owner" || role === "finance") return s; // finance needs costs for the profit figures
   const { costs: _costs, ...rest } = s;
   return rest;
 }
@@ -403,7 +404,8 @@ type PaymentRecord = {
   channel?: string;
 };
 
-type Role = "owner" | "staff";
+type Role = "owner" | "staff" | "finance";
+const asRole = (v: unknown): Role => (v === "owner" ? "owner" : v === "finance" ? "finance" : "staff");
 
 type StaffAccount = {
   username: string;
@@ -627,6 +629,12 @@ app.use(`${P}/admin/*`, async (c, next) => {
   const session = await verifyToken(c.req.header("X-Admin-Token"));
   if (!session) return c.json({ error: "Your staff session has expired. Please sign in again." }, 401);
   c.set("session", session);
+  // Finance accounts only see the finance dashboard: they may read shipments and manage their own password.
+  if (session.role === "finance") {
+    const path = c.req.path.slice(`${P}/admin`.length);
+    const ok = (c.req.method === "GET" && (path === "/shipments" || path === "/me")) || path === "/me/password";
+    if (!ok) return c.json({ error: "Finance accounts can only view the finance dashboard." }, 403);
+  }
   return next();
 });
 
@@ -2352,7 +2360,7 @@ app.post(`${P}/admin/staff`, async (c) => {
     const username = str(b.username, 64).toLowerCase();
     const name = str(b.name, 100);
     const password = typeof b.password === "string" ? b.password : "";
-    const role: Role = b.role === "owner" ? "owner" : "staff";
+    const role: Role = asRole(b.role);
     if (!validUsername(username)) {
       return c.json({ error: "Username must be 3–32 characters: lowercase letters, numbers, dot, dash or underscore (and not \"admin\")." }, 400);
     }
@@ -2395,7 +2403,7 @@ app.put(`${P}/admin/staff/:username`, async (c) => {
     }
     if (b.role !== undefined) {
       if (isSelf) return c.json({ error: "You can't change your own role." }, 400);
-      updated.role = b.role === "owner" ? "owner" : "staff";
+      updated.role = asRole(b.role);
       revoke = revoke || updated.role !== acct.role;
     }
     if (b.active !== undefined) {

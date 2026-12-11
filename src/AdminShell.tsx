@@ -116,12 +116,12 @@ export default function AdminShell({ me, groups, tab, title, onTab, onExit, onLo
 
   const userCard = (compact: boolean) => (
     <div className="border-t border-white/10 p-3 space-y-1">
-      <div className={`flex items-center gap-3 px-2 py-2 ${compact ? "justify-center" : ""}`} title={compact ? `${me.name} · ${me.role === "owner" ? "owner" : "admin"}` : undefined}>
+      <div className={`flex items-center gap-3 px-2 py-2 ${compact ? "justify-center" : ""}`} title={compact ? `${me.name} · ${me.role === "staff" ? "admin" : me.role}` : undefined}>
         <div className="w-9 h-9 shrink-0 rounded-full bg-[#C9A84C]/20 text-[#C9A84C] text-sm font-semibold flex items-center justify-center">{initials(me.name)}</div>
         {!compact && (
           <div className="min-w-0">
             <div className="text-white text-sm font-medium truncate">{me.name}</div>
-            <div className="text-white/40 text-[11px] mono truncate">{me.username} · {me.role === "owner" ? "owner" : "admin"}</div>
+            <div className="text-white/40 text-[11px] mono truncate">{me.username} · {me.role === "staff" ? "admin" : me.role}</div>
           </div>
         )}
       </div>
@@ -140,7 +140,7 @@ export default function AdminShell({ me, groups, tab, title, onTab, onExit, onLo
 
   // Phone bottom bar: the four pages staff use most, plus the full menu.
   const bottom: (ShellNavItem | { id: "__more"; label: string; icon: IconName })[] = [
-    ...(["dashboard", "shipments", "register", "enquiries"].map((id) => items.find((i) => i.id === id)).filter(Boolean) as ShellNavItem[]),
+    ...(["dashboard", "shipments", "register", "enquiries", "reports"].map((id) => items.find((i) => i.id === id)).filter(Boolean) as ShellNavItem[]),
     { id: "__more", label: "More", icon: "more" },
   ];
 
@@ -182,9 +182,11 @@ export default function AdminShell({ me, groups, tab, title, onTab, onExit, onLo
         {/* Computer page header */}
         <div className="hidden lg:flex items-center justify-between h-16 px-8 bg-white border-b border-[#d4cbbf]">
           <div className="text-sm text-[#4a5568]">Admin <span className="mx-1.5 text-[#d4cbbf]">/</span><span className="text-[#0B1929] font-medium">{title}</span></div>
-          <button onClick={() => go("register")} className="btn-gold inline-flex items-center gap-2 px-4 py-2 text-sm rounded-sm font-semibold">
-            <Icon name="plus" size={16} /> New Shipment
-          </button>
+          {items.some((i) => i.id === "register") && (
+            <button onClick={() => go("register")} className="btn-gold inline-flex items-center gap-2 px-4 py-2 text-sm rounded-sm font-semibold">
+              <Icon name="plus" size={16} /> New Shipment
+            </button>
+          )}
         </div>
 
         <main className="pb-24 lg:pb-0">{children}</main>

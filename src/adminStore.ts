@@ -208,7 +208,8 @@ export function describePackage(p: ShipmentPackage, i: number): string {
   return `${p.label || `Package ${i + 1}`}: ${body}` + (d && d.l && d.w && d.h ? ` (${d.l}×${d.w}×${d.h}cm)` : "");
 }
 
-export type Role = "owner" | "staff";
+/** owner: everything; staff (shown as Admin): day-to-day work; finance: only the Reports (finance) page. */
+export type Role = "owner" | "staff" | "finance";
 
 /** The signed-in user. */
 export type StaffUser = { username: string; name: string; role: Role };

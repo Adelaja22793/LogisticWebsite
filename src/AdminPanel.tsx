@@ -2844,7 +2844,7 @@ function ReportsView({ shipments, preparedBy, showProfit = false }: { shipments:
         return (
           <div className="bg-white border border-[#d4cbbf] mb-6">
             <div className="px-5 py-3 border-b border-[#d4cbbf] flex flex-wrap justify-between gap-2">
-              <span className="text-[#C9A84C] text-xs tracking-widest uppercase">Costs &amp; profit <span className="text-[#4a5568] normal-case tracking-normal">· 🔒 owners only</span></span>
+              <span className="text-[#C9A84C] text-xs tracking-widest uppercase">Costs &amp; profit <span className="text-[#4a5568] normal-case tracking-normal">· 🔒 owners and finance only</span></span>
               {ps.missing > 0 && <span className="text-xs text-[#9a7b2e]">{ps.missing} shipment{ps.missing === 1 ? " has" : "s have"} no costs entered and {ps.missing === 1 ? "is" : "are"} left out</span>}
             </div>
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4 p-5">
@@ -3080,6 +3080,7 @@ function StaffManager({ me }: { me: StaffUser }) {
             <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Role</label>
             <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })} className={`${input} bg-white`}>
               <option value="staff">Admin (day-to-day work)</option>
+              <option value="finance">Finance (finance dashboard only)</option>
               <option value="owner">Owner (full access)</option>
             </select>
           </div>
@@ -3113,10 +3114,11 @@ function StaffManager({ me }: { me: StaffUser }) {
                     <select
                       disabled={self || busy}
                       value={a.role}
-                      onChange={(e) => run(() => updateStaff(a.username, { role: e.target.value as Role }), `${a.name} is now ${e.target.value === "owner" ? "an owner" : "an admin"}.`)}
+                      onChange={(e) => run(() => updateStaff(a.username, { role: e.target.value as Role }), `${a.name} is now ${e.target.value === "owner" ? "an owner" : e.target.value === "finance" ? "a finance user" : "an admin"}.`)}
                       className="px-2 py-1 border border-[#d4cbbf] text-xs bg-white disabled:opacity-60"
                     >
                       <option value="staff">Admin</option>
+                      <option value="finance">Finance</option>
                       <option value="owner">Owner</option>
                     </select>
                   </td>
@@ -3413,7 +3415,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
   const [me, setMe] = useState<StaffUser | null>(() => currentUser());
   const [changingPw, setChangingPw] = useState(false);
   const [newEnquiries, setNewEnquiries] = useState(0);
-  const [tab, setTab] = useState<Tab>("dashboard");
+  const [tab, setTab] = useState<Tab>(() => (currentUser()?.role === "finance" ? "reports" : "dashboard"));
   const [fromEnquiry, setFromEnquiry] = useState<SavedEnquiry | null>(null);
   const [shipments, setShipments] = useState<Shipment[]>([]);
   const [loadErr, setLoadErr] = useState("");
@@ -3430,7 +3432,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
   useEffect(() => { if (authed) refresh(); }, [authed, refresh]);
   // New-enquiry count for the tab badge and dashboard notice
   useEffect(() => {
-    if (!authed) return;
+    if (!authed || currentUser()?.role === "finance") return;
     loadEnquiries().then((l) => setNewEnquiries(l.filter((e) => e.status !== "handled").length)).catch(() => {});
   }, [authed]);
 
@@ -3439,7 +3441,11 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
   if (!authed || !me) return <Login onLogin={() => { setMe(currentUser()); setAuthed(true); }} />;
 
   const isOwner = me.role === "owner";
-  const groups: { title: string; items: NavItem[] }[] = [
+  const isFinance = me.role === "finance";
+  // Finance accounts only see the finance dashboard (Reports).
+  const groups: { title: string; items: NavItem[] }[] = isFinance ? [
+    { title: "Finance", items: [{ id: "reports", label: "Finance Dashboard", icon: "chart" }] },
+  ] : [
     { title: "Operations", items: [
       { id: "dashboard", label: "Dashboard", icon: "dashboard" },
       { id: "register", label: "Register Shipment", icon: "plus" },
@@ -3586,7 +3592,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
 
         {tab === "activity" && me.role === "owner" && <ActivityLog />}
 
-        {tab === "reports" && isOwner && <ReportsView shipments={shipments} preparedBy={me.name} showProfit={me.role === "owner"} />}
+        {tab === "reports" && (isOwner || isFinance) && <ReportsView shipments={shipments} preparedBy={me.name} showProfit />}
 
         {tab === "contact" && isOwner && <SiteContactEditor />}
 
