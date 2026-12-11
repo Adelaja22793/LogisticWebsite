@@ -2638,6 +2638,175 @@ ${rows.map((s) => `<tr><td>${esc(s.ref)}</td><td>${esc(day((s.createdAt || "").s
   return html;
 }
 
+/** Finance Dashboard: money in, money owed, VAT, costs and profit. Separate from Reports. */
+function FinanceDashboard({ shipments }: { shipments: Shipment[] }) {
+  const today = new Date().toISOString().slice(0, 10);
+  const monthStart = today.slice(0, 8) + "01";
+  const yearStart = today.slice(0, 4) + "-01-01";
+  const [from, setFrom] = useState(monthStart);
+  const [to, setTo] = useState(today);
+  const inRange = (iso?: string) => { const d = (iso || "").slice(0, 10); return (!from || d >= from) && (!to || d <= to); };
+  const isPaid = (s: Shipment) => s.payment?.status === "paid";
+
+  const booked = shipments.filter((s) => inRange(s.createdAt));
+  const payments = shipments.filter((s) => isPaid(s) && inRange(s.payment!.paidAt || s.createdAt))
+    .sort((a, b) => (b.payment!.paidAt || "").localeCompare(a.payment!.paidAt || ""));
+  const invoiced = booked.reduce((a, s) => a + shipmentRevenue(s), 0);
+  const received = payments.reduce((a, s) => a + (s.payment!.amount || 0), 0);
+  const vatCollected = payments.reduce((a, s) => a + vatPart(s.payment!.amount || 0, s), 0);
+  const costs = booked.reduce((a, s) => a + shipmentCost(s), 0);
+  const withCosts = booked.filter(hasCosts);
+  const profit = withCosts.reduce((a, s) => a + shipmentRevenue(s) - shipmentCost(s), 0);
+  // Outstanding is everything still unpaid, whatever the period, oldest first.
+  const ageDays = (s: Shipment) => Math.max(0, Math.floor((Date.now() - new Date(s.createdAt || Date.now()).getTime()) / 86400000));
+  const owed = shipments.filter((s) => !isPaid(s) && (s.estimatedPrice || 0) > 0).sort((a, b) => ageDays(b) - ageDays(a));
+  const owedTotal = owed.reduce((a, s) => a + (s.estimatedPrice || 0), 0);
+  const overdue = owed.filter((s) => ageDays(s) > 30);
+  const collectionRate = invoiced > 0 ? Math.round((booked.filter(isPaid).reduce((a, s) => a + (s.payment!.amount || 0), 0) / invoiced) * 100) : 0;
+
+  const online = payments.filter((s) => s.payment!.method === "paystack").reduce((a, s) => a + (s.payment!.amount || 0), 0);
+  const offline = received - online;
+
+  // Last 6 months, invoiced vs received.
+  const months = Array.from({ length: 6 }, (_, i) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 5 + i); return d.toISOString().slice(0, 7); });
+  const monthly = months.map((m) => ({
+    m,
+    inv: shipments.filter((s) => (s.createdAt || "").startsWith(m)).reduce((a, s) => a + shipmentRevenue(s), 0),
+    rec: shipments.filter((s) => isPaid(s) && (s.payment!.paidAt || s.createdAt || "").startsWith(m)).reduce((a, s) => a + (s.payment!.amount || 0), 0),
+  }));
+  const peak = Math.max(1, ...monthly.flatMap((x) => [x.inv, x.rec]));
+  const monthName = (m: string) => new Date(m + "-01T00:00:00").toLocaleString("en-GB", { month: "short" });
+
+  const downloadOwed = () => {
+    const csv = toCsv([
+      ["Reference", "Booked", "Customer", "Phone", "Email", "Service", "Amount due (NGN)", "Days outstanding"],
+      ...owed.map((s) => [s.ref, (s.createdAt || "").slice(0, 10), s.clientName, s.clientPhone, s.clientEmail, s.service, Math.round(s.estimatedPrice || 0), ageDays(s)]),
+    ]);
+    const url = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `hamsy-g-outstanding-${today}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const Tile = ({ label, value, note, tone }: { label: string; value: string; note?: string; tone?: "good" | "bad" }) => (
+    <div className="bg-white border border-[#d4cbbf] p-4">
+      <div className="text-[11px] tracking-widest uppercase text-[#4a5568]">{label}</div>
+      <div className={`mt-1 text-base sm:text-xl font-semibold mono break-words ${tone === "good" ? "text-green-700" : tone === "bad" ? "text-red-700" : "text-[#0B1929]"}`}>{value}</div>
+      {note && <div className="mt-1 text-xs text-[#4a5568]">{note}</div>}
+    </div>
+  );
+  const btn = "border border-[#d4cbbf] bg-white px-3 py-2 hover:border-[#C9A84C]";
+  const panelHead = "px-5 py-3 border-b border-[#d4cbbf] text-[#C9A84C] text-xs tracking-widest uppercase";
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-end gap-4 mb-6">
+        <label className="text-xs text-[#4a5568]">From
+          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="block mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]" />
+        </label>
+        <label className="text-xs text-[#4a5568]">To
+          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="block mt-1 border border-[#d4cbbf] bg-white px-3 py-2 text-sm text-[#0B1929]" />
+        </label>
+        <div className="flex flex-wrap gap-2 text-xs">
+          <button onClick={() => { setFrom(today); setTo(today); }} className={btn}>Today</button>
+          <button onClick={() => { setFrom(monthStart); setTo(today); }} className={btn}>This month</button>
+          <button onClick={() => { setFrom(yearStart); setTo(today); }} className={btn}>This year</button>
+          <button onClick={() => { setFrom(""); setTo(""); }} className={btn}>All time</button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+        <Tile label="Money received" value={fmt(received)} note={`${payments.length} payment${payments.length === 1 ? "" : "s"} in this period`} tone="good" />
+        <Tile label="Invoiced" value={fmt(invoiced)} note={`${booked.length} shipment${booked.length === 1 ? "" : "s"} booked · ${collectionRate}% collected`} />
+        <Tile label="Outstanding (all time)" value={fmt(owedTotal)} note={`${owed.length} unpaid · ${overdue.length} over 30 days`} tone={owedTotal > 0 ? "bad" : undefined} />
+        <Tile label="VAT collected" value={fmt(vatCollected)} note="Inside money received" />
+      </div>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+        <Tile label="Costs" value={fmt(costs)} note={`Entered on ${withCosts.length} of ${booked.length} shipments`} />
+        <Tile label="Profit" value={fmt(profit)} note="Shipments with costs entered" tone={profit >= 0 ? "good" : "bad"} />
+        <Tile label="Paid online" value={fmt(online)} note="Paystack" />
+        <Tile label="Paid offline" value={fmt(offline)} note="Bank transfer or cash" />
+      </div>
+
+      <div className="grid lg:grid-cols-[3fr_2fr] gap-6 mb-6">
+        <div className="bg-white border border-[#d4cbbf]">
+          <div className={panelHead}>Last 6 months · invoiced vs received</div>
+          <div className="px-5 pt-4 pb-3">
+            <div className="flex items-end gap-3 h-40">
+              {monthly.map((x) => (
+                <div key={x.m} className="flex-1 flex items-end justify-center gap-1 h-full" title={`${monthName(x.m)}: invoiced ${fmt(x.inv)}, received ${fmt(x.rec)}`}>
+                  <div className="w-1/3 bg-[#0B1929]" style={{ height: `${(x.inv / peak) * 100}%`, minHeight: x.inv ? 2 : 0 }} />
+                  <div className="w-1/3 bg-[#C9A84C]" style={{ height: `${(x.rec / peak) * 100}%`, minHeight: x.rec ? 2 : 0 }} />
+                </div>
+              ))}
+            </div>
+            <div className="flex gap-3 mt-1">{monthly.map((x) => <div key={x.m} className="flex-1 text-center text-xs text-[#4a5568]">{monthName(x.m)}</div>)}</div>
+            <div className="flex gap-4 mt-3 text-xs text-[#4a5568]">
+              <span className="flex items-center gap-1"><span className="inline-block w-3 h-3 bg-[#0B1929]" /> Invoiced</span>
+              <span className="flex items-center gap-1"><span className="inline-block w-3 h-3 bg-[#C9A84C]" /> Received</span>
+            </div>
+          </div>
+        </div>
+        <div className="bg-white border border-[#d4cbbf]">
+          <div className={panelHead}>Recent payments</div>
+          {payments.length === 0 ? (
+            <div className="px-5 py-6 text-sm text-[#4a5568]">No payments in this period.</div>
+          ) : (
+            <ul className="divide-y divide-[#f0ebe3] max-h-64 overflow-y-auto">
+              {payments.slice(0, 12).map((s) => (
+                <li key={s.ref} className="px-5 py-2.5 flex items-center justify-between gap-3 text-sm">
+                  <div className="min-w-0">
+                    <div className="text-[#0B1929] truncate">{s.clientName || "—"}</div>
+                    <div className="text-xs text-[#4a5568] mono">{(s.payment!.paidAt || "").slice(0, 10)} · {s.ref} · {s.payment!.method === "paystack" ? "Online" : "Offline"}</div>
+                  </div>
+                  <div className="mono text-green-700 whitespace-nowrap">{fmt(s.payment!.amount || 0)}</div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+
+      <div className="bg-white border border-[#d4cbbf]">
+        <div className={`${panelHead} flex items-center justify-between gap-3`}>
+          <span>Money owed · unpaid invoices</span>
+          <button onClick={downloadOwed} disabled={owed.length === 0} className="normal-case tracking-normal text-[#0B1929] border border-[#0B1929] px-3 py-1 rounded-sm disabled:opacity-50">⬇ Excel (CSV)</button>
+        </div>
+        {owed.length === 0 ? (
+          <div className="px-5 py-6 text-sm text-[#4a5568]">Nothing outstanding. Every invoice is paid.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-[#4a5568] text-xs">
+                  <th className="px-5 py-2 font-medium">Customer</th>
+                  <th className="px-3 py-2 font-medium">Reference</th>
+                  <th className="px-3 py-2 font-medium">Booked</th>
+                  <th className="px-3 py-2 font-medium text-right">Days</th>
+                  <th className="px-5 py-2 font-medium text-right">Amount due</th>
+                </tr>
+              </thead>
+              <tbody>
+                {owed.slice(0, 50).map((s) => (
+                  <tr key={s.ref} className="border-t border-[#f0ebe3]">
+                    <td className="px-5 py-2 text-[#0B1929]">{s.clientName || "—"}<div className="text-xs text-[#4a5568]">{s.clientPhone}</div></td>
+                    <td className="px-3 py-2 mono">{s.ref}</td>
+                    <td className="px-3 py-2 mono">{(s.createdAt || "").slice(0, 10)}</td>
+                    <td className={`px-3 py-2 text-right mono ${ageDays(s) > 30 ? "text-red-700 font-semibold" : ""}`}>{ageDays(s)}</td>
+                    <td className="px-5 py-2 text-right mono">{fmt(s.estimatedPrice || 0)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ReportsView({ shipments, preparedBy, showProfit = false }: { shipments: Shipment[]; preparedBy: string; showProfit?: boolean }) {
   const today = new Date().toISOString().slice(0, 10);
   const monthStart = today.slice(0, 8) + "01";
@@ -3408,14 +3577,14 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
 // ─── Admin Panel ──────────────────────────────────────────────────────────────
 
 type NavItem = ShellNavItem & { id: Tab; icon: IconName };
-type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "reports" | "staff" | "customers" | "activity" | "contact" | "backup";
+type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "reports" | "finance" | "staff" | "customers" | "activity" | "contact" | "backup";
 
 export default function AdminPanel({ onExit }: { onExit: () => void }) {
   const [authed, setAuthed] = useState(() => isLoggedIn());
   const [me, setMe] = useState<StaffUser | null>(() => currentUser());
   const [changingPw, setChangingPw] = useState(false);
   const [newEnquiries, setNewEnquiries] = useState(0);
-  const [tab, setTab] = useState<Tab>(() => (currentUser()?.role === "finance" ? "reports" : "dashboard"));
+  const [tab, setTab] = useState<Tab>(() => (currentUser()?.role === "finance" ? "finance" : "dashboard"));
   const [fromEnquiry, setFromEnquiry] = useState<SavedEnquiry | null>(null);
   const [shipments, setShipments] = useState<Shipment[]>([]);
   const [loadErr, setLoadErr] = useState("");
@@ -3442,9 +3611,9 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
 
   const isOwner = me.role === "owner";
   const isFinance = me.role === "finance";
-  // Finance accounts only see the finance dashboard (Reports).
+  // Finance accounts only see the Finance Dashboard.
   const groups: { title: string; items: NavItem[] }[] = isFinance ? [
-    { title: "Finance", items: [{ id: "reports", label: "Finance Dashboard", icon: "chart" }] },
+    { title: "Finance", items: [{ id: "finance", label: "Finance Dashboard", icon: "chart" }] },
   ] : [
     { title: "Operations", items: [
       { id: "dashboard", label: "Dashboard", icon: "dashboard" },
@@ -3455,7 +3624,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
     ] },
     { title: "Business", items: [
       { id: "rates", label: "Rates & Add-ons", icon: "tag" },
-      ...(isOwner ? [{ id: "reports" as Tab, label: "Reports", icon: "chart" as IconName }] : []),
+      ...(isOwner ? [{ id: "finance" as Tab, label: "Finance Dashboard", icon: "chart" as IconName }, { id: "reports" as Tab, label: "Reports", icon: "chart" as IconName }] : []),
     ] },
     // Settings are for owners only; admins don't see this group.
     ...(isOwner ? [{ title: "Settings", items: [
@@ -3592,7 +3761,8 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
 
         {tab === "activity" && me.role === "owner" && <ActivityLog />}
 
-        {tab === "reports" && (isOwner || isFinance) && <ReportsView shipments={shipments} preparedBy={me.name} showProfit />}
+        {tab === "finance" && (isOwner || isFinance) && <FinanceDashboard shipments={shipments} />}
+        {tab === "reports" && isOwner && <ReportsView shipments={shipments} preparedBy={me.name} showProfit />}
 
         {tab === "contact" && isOwner && <SiteContactEditor />}
 

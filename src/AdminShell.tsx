@@ -140,7 +140,7 @@ export default function AdminShell({ me, groups, tab, title, onTab, onExit, onLo
 
   // Phone bottom bar: the four pages staff use most, plus the full menu.
   const bottom: (ShellNavItem | { id: "__more"; label: string; icon: IconName })[] = [
-    ...(["dashboard", "shipments", "register", "enquiries", "reports"].map((id) => items.find((i) => i.id === id)).filter(Boolean) as ShellNavItem[]),
+    ...(["dashboard", "shipments", "register", "enquiries", "reports", "finance"].map((id) => items.find((i) => i.id === id)).filter(Boolean) as ShellNavItem[]).slice(0, 5),
     { id: "__more", label: "More", icon: "more" },
   ];
 
