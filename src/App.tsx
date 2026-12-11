@@ -925,9 +925,9 @@ function TrackModal({ onClose, initialRef }: { onClose: () => void; initialRef?:
 }
 
 // Matches a destination country to a row in the public rates table (e.g. "Nigeria → UK").
-// perItem: the weight and size are for each piece (multiplied by the quantity); otherwise for all pieces together.
+// The weight and size are always for the whole package (perItem stays false; pieces are only counted).
 type PackageRow = { id: number; label: string; weight: string; boxes: string; quantity: string; l: string; w: string; h: string; perItem: boolean };
-const newPackage = (id: number): PackageRow => ({ id, label: "", weight: "", boxes: "1", quantity: "1", l: "", w: "", h: "", perItem: true });
+const newPackage = (id: number): PackageRow => ({ id, label: "", weight: "", boxes: "1", quantity: "1", l: "", w: "", h: "", perItem: false });
 
 // The "Getting the cargo to us" (drop off / collect) choice in the booking form. Hidden at the owner's request.
 const SHOW_COLLECTION = false;
@@ -1190,11 +1190,11 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
                     <input required type="number" min="1" aria-label={`Package ${i + 1} number of pieces`} value={p.quantity} onChange={(e) => updatePkg(p.id, { quantity: e.target.value })} className={`${input} bg-white`} />
                   </div>
                   <div>
-                    <label className={label}>{p.perItem ? "Weight of each (kg) *" : "Total weight (kg) *"}</label>
+                    <label className={label}>Total weight (kg) *</label>
                     <input required type="number" min="0.1" step="0.01" value={p.weight} onChange={(e) => updatePkg(p.id, { weight: e.target.value })} className={`${input} bg-white`} placeholder="0.00" />
                   </div>
                   <div className="col-span-2">
-                    <label className={label}>{p.perItem ? "Size of each — L × W × H (cm)" : "Size of the whole lot — L × W × H (cm)"}</label>
+                    <label className={label}>Package size — L × W × H (cm)</label>
                     <div className="flex gap-2">
                       {(["l", "w", "h"] as const).map((k) => (
                         <input key={k} type="number" min="0" step="0.1" value={p[k]} onChange={(e) => updatePkg(p.id, { [k]: e.target.value })} className={`${input} bg-white`} placeholder={k.toUpperCase()} aria-label={`Package ${i + 1} ${k.toUpperCase()}`} />
@@ -1202,17 +1202,6 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
                     </div>
                   </div>
                 </div>
-                {(parseInt(p.quantity) || 1) > 1 && (
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-2 text-xs text-[#4a5568]" role="radiogroup" aria-label={`Package ${i + 1} weight is for`}>
-                    <span>The weight is for:</span>
-                    {([[true, "each piece"], [false, "all pieces together"]] as const).map(([v, t]) => (
-                      <label key={t} className="flex items-center gap-1.5 cursor-pointer">
-                        <input type="radio" className="accent-[#C9A84C]" name={`per-${p.id}`} checked={p.perItem === v} onChange={() => updatePkg(p.id, { perItem: v })} />
-                        {t}
-                      </label>
-                    ))}
-                  </div>
-                )}
               </div>
             ))}
             <div className="flex items-center justify-between gap-3 flex-wrap">
