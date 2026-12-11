@@ -6,7 +6,8 @@ import { projectId, publicAnonKey } from "../utils/supabase/info";
 export type SiteContact = {
   phone: string;
   whatsapp: string;
-  /** Optional second numbers, shown beside the first ones. */
+  /** Phone and WhatsApp may each hold one or two numbers, separated by a comma.
+   *  phone2/whatsapp2 are only read from older saves. */
   phone2: string;
   whatsapp2: string;
   email: string;
@@ -46,10 +47,14 @@ export const DEFAULT_CONTACT: SiteContact = {
   youtube: "",
 };
 
-/** The company's phone numbers (first, then the optional second), without blanks. */
-export const phoneList = (c: Pick<SiteContact, "phone" | "phone2">) => [c.phone, c.phone2].map((x) => (x ?? "").trim()).filter(Boolean);
-/** The company's WhatsApp numbers (first, then the optional second), without blanks. */
-export const whatsappList = (c: Pick<SiteContact, "whatsapp" | "whatsapp2">) => [c.whatsapp, c.whatsapp2].map((x) => (x ?? "").trim()).filter(Boolean);
+/** Splits a box that holds one or two numbers ("0803 111 2222, 0812 555 0202"; a comma, slash, semicolon or "or" separates them). */
+export const splitNumbers = (v: string | undefined) =>
+  (v ?? "").split(/\s*(?:[,;/\n]|\bor\b)\s*/i).map((x) => x.trim()).filter(Boolean);
+const uniq = (xs: string[]) => xs.filter((x, i) => xs.indexOf(x) === i);
+/** The company's phone numbers, without blanks (older saves may still have a separate second number). */
+export const phoneList = (c: Pick<SiteContact, "phone" | "phone2">) => uniq([...splitNumbers(c.phone), ...splitNumbers(c.phone2)]);
+/** The company's WhatsApp numbers, without blanks. */
+export const whatsappList = (c: Pick<SiteContact, "whatsapp" | "whatsapp2">) => uniq([...splitNumbers(c.whatsapp), ...splitNumbers(c.whatsapp2)]);
 
 export type SocialKey = "facebook" | "instagram" | "x" | "tiktok" | "linkedin" | "youtube";
 

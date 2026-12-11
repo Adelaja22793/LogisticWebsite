@@ -348,7 +348,7 @@ function PhoneLogin({ onSignedIn }: { onSignedIn: () => void }) {
     } finally { setBusy(false); }
   };
 
-  const office = contact.whatsapp || contact.phone;
+  const office = whatsappList(contact)[0] || phoneList(contact)[0] || "";
   const forgotLink = whatsAppLink(office, [
     "Hello Hamsy-G, I need my tracking number to sign in to my account.",
     phone.trim() ? `My phone number is ${phone.trim()}.` : "My phone number is: ",

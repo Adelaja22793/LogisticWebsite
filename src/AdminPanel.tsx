@@ -82,7 +82,7 @@ import CityInput from "./CityInput";
 import RoutePicker from "./RoutePicker";
 import { useVatPercent, vatLabel, DEFAULT_VAT } from "./invoiceExtras";
 import AdminShell, { type IconName, type ShellNavItem } from "./AdminShell";
-import { useSiteContact, setSiteContact, getSiteContact, SOCIALS, socialUrl, activeSocials, type SiteContact } from "./siteContact";
+import { useSiteContact, setSiteContact, getSiteContact, SOCIALS, socialUrl, activeSocials, phoneList, whatsappList, splitNumbers, type SiteContact } from "./siteContact";
 import SocialLinks from "./SocialLinks";
 import { waNumber, whatsAppLink, whatsAppText } from "./whatsapp";
 import { COUNTRIES, DEFAULT_ORIGIN_COUNTRY, countryName, getCitiesForCountry, parsePlace } from "./shippingData";
@@ -975,14 +975,17 @@ function SiteContactEditor() {
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   // Fill the form with the saved details once they arrive, unless staff already started typing.
-  useEffect(() => { if (!touched) setForm(live); }, [live, touched]);
+  // Each number box holds one or two numbers, so fold any older separate second number into it.
+  useEffect(() => {
+    if (!touched) setForm({ ...live, phone: phoneList(live).join(", "), whatsapp: whatsappList(live).join(", "), phone2: "", whatsapp2: "" });
+  }, [live, touched]);
 
   const set = (k: keyof SiteContact, v: string) => { setTouched(true); setMsg(null); setForm((f) => ({ ...f, [k]: v })); };
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true); setMsg(null);
     try {
-      const saved = await saveSiteContact(form);
+      const saved = await saveSiteContact({ ...form, phone: splitNumbers(form.phone).join(", "), whatsapp: splitNumbers(form.whatsapp).join(", "), phone2: "", whatsapp2: "" });
       setSiteContact(saved);
       setTouched(false);
       setMsg({ ok: true, text: "Saved. The website now shows these details." });
@@ -995,8 +998,11 @@ function SiteContactEditor() {
 
   const input = "w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white focus:outline-none focus:border-[#C9A84C]";
   const label = "text-xs text-[#4a5568] uppercase tracking-wide block mb-1";
-  const wa = waNumber(form.whatsapp);
-  const wa2 = waNumber(form.whatsapp2);
+  const phones = splitNumbers(form.phone);
+  const was = splitNumbers(form.whatsapp);
+  const waNums = was.map((w) => waNumber(w));
+  const badWa = was.length > 2 || waNums.some((n) => !n);
+  const badPhone = phones.length > 2;
   const badSocial = SOCIALS.some((so) => !!(form[so.key] ?? "").trim() && !socialUrl(so.key, form[so.key]));
   return (
     <div className="grid lg:grid-cols-[1fr_320px] gap-6">
@@ -1007,22 +1013,18 @@ function SiteContactEditor() {
         </div>
         <div className="grid sm:grid-cols-2 gap-4">
           <div>
-            <label className={label}>Phone number *</label>
-            <input required value={form.phone} onChange={(e) => set("phone", e.target.value)} className={input} placeholder="+234 803 123 4567" />
+            <label className={label}>Phone number(s) *</label>
+            <input required value={form.phone} onChange={(e) => set("phone", e.target.value)} className={input} placeholder="+234 803 123 4567, +234 812 555 0202" />
+            {badPhone
+              ? <p className="text-xs text-red-500 mt-1">Enter at most 2 numbers.</p>
+              : <p className="text-xs text-[#4a5568] mt-1">One or two numbers. Put a comma between two numbers.</p>}
           </div>
           <div>
-            <label className={label}>WhatsApp number</label>
+            <label className={label}>WhatsApp number(s)</label>
             <input value={form.whatsapp} onChange={(e) => set("whatsapp", e.target.value)} className={input} placeholder="Optional, e.g. +234 803 123 4567" />
-            {form.whatsapp.trim() && !wa && <p className="text-xs text-red-500 mt-1">Enter the full number, e.g. +234 803 123 4567.</p>}
-          </div>
-          <div>
-            <label className={label}>Second phone number</label>
-            <input value={form.phone2 ?? ""} onChange={(e) => set("phone2", e.target.value)} className={input} placeholder="Optional" />
-          </div>
-          <div>
-            <label className={label}>Second WhatsApp number</label>
-            <input value={form.whatsapp2 ?? ""} onChange={(e) => set("whatsapp2", e.target.value)} className={input} placeholder="Optional" />
-            {(form.whatsapp2 ?? "").trim() && !wa2 && <p className="text-xs text-red-500 mt-1">Enter the full number, e.g. +234 803 123 4567.</p>}
+            {badWa
+              ? <p className="text-xs text-red-500 mt-1">{was.length > 2 ? "Enter at most 2 numbers." : "Enter each full number, e.g. +234 803 123 4567, +234 812 555 0202."}</p>
+              : <p className="text-xs text-[#4a5568] mt-1">One or two numbers. Put a comma between two numbers.</p>}
           </div>
         </div>
         <div>
@@ -1076,7 +1078,7 @@ function SiteContactEditor() {
           </div>
         </div>
         {msg && <p className={`text-sm ${msg.ok ? "text-green-700" : "text-red-500"}`}>{msg.ok ? "✓ " : ""}{msg.text}</p>}
-        <button type="submit" disabled={saving || !touched || (!!form.whatsapp.trim() && !wa) || (!!(form.whatsapp2 ?? "").trim() && !wa2) || badSocial} className="btn-gold px-6 py-3 text-sm rounded-sm font-semibold disabled:opacity-50">
+        <button type="submit" disabled={saving || !touched || badWa || badPhone || badSocial} className="btn-gold px-6 py-3 text-sm rounded-sm font-semibold disabled:opacity-50">
           {saving ? "Saving…" : "Save Details"}
         </button>
       </form>
@@ -1084,10 +1086,8 @@ function SiteContactEditor() {
         <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-4">How it looks on the website</div>
         <div className="space-y-2.5 text-white/70 text-sm">
           <div>{form.email || "—"}</div>
-          <div>{form.phone || "—"}</div>
-          {(form.phone2 ?? "").trim() && <div>{form.phone2}</div>}
-          {wa && <div>WhatsApp: +{wa}</div>}
-          {wa2 && <div>WhatsApp: +{wa2}</div>}
+          {phones.length ? phones.map((p) => <div key={p}>{p}</div>) : <div>—</div>}
+          {waNums.filter(Boolean).map((n) => <div key={n}>WhatsApp: +{n}</div>)}
           <div className="whitespace-pre-line">{form.address || "—"}</div>
           {form.hours && <div className="text-[#C9A84C] text-xs mt-4">{form.hours}</div>}
         </div>

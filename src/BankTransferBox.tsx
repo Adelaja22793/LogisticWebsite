@@ -1,7 +1,7 @@
 // "Pay by bank transfer": the company's account details on the invoice and payment screen,
 // with the tracking number as the transfer reference, and a WhatsApp button to send proof.
 import { useState } from "react";
-import { useSiteContact } from "./siteContact";
+import { useSiteContact, phoneList, whatsappList } from "./siteContact";
 import { whatsAppLink } from "./whatsapp";
 
 const naira = (n: number) => "₦" + n.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -28,7 +28,7 @@ function CopyRow({ label, value, mono }: { label: string; value: string; mono?: 
 export default function BankTransferBox({ shipmentRef, amount, clientName, compact }: { shipmentRef: string; amount: number; clientName?: string; compact?: boolean }) {
   const c = useSiteContact();
   if (!c.accountNumber) return null;
-  const proof = whatsAppLink(c.whatsapp || c.phone, [
+  const proof = whatsAppLink(whatsappList(c)[0] || phoneList(c)[0] || "", [
     "Hello Hamsy-G, I have paid by bank transfer.",
     `Tracking number: ${shipmentRef}`,
     `Amount: ${naira(amount)}`,

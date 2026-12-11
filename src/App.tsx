@@ -1792,7 +1792,7 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset, prefill }: {
               <BankTransferBox shipmentRef={shipment.ref} amount={total} clientName={shipment.clientName} />
               {!payOnline && !hasBank && (
                 <div className="bg-[#F5F0E8] border border-[#d4cbbf] text-sm text-[#0B1929] px-4 py-3">
-                  To pay, please contact our office{contact.phone ? <> on <strong className="whitespace-nowrap">{contact.phone}</strong></> : ""} for our account details.
+                  To pay, please contact our office{phoneList(contact).length ? <> on <strong className="whitespace-nowrap">{phoneList(contact).join(" or ")}</strong></> : ""} for our account details.
                 </div>
               )}
               <button onClick={() => setGenerated(true)} className="w-full border border-[#0B1929] text-[#0B1929] py-2.5 text-sm font-medium">View Invoice</button>
