@@ -141,6 +141,7 @@ function calcPrice(
     doorPerKg,
     doorCharge,
     pieces: t.pieces,
+    boxes: t.boxes,
     actualKg: parseFloat(t.actualKg.toFixed(2)),
     volKg: parseFloat(t.volKg.toFixed(2)),
     chargeableKg: parseFloat(t.chargeableKg.toFixed(2)),
@@ -153,12 +154,13 @@ function calcPrice(
 
 // A package row: its total weight and size, and how many pieces (items) are in it. Pieces are only
 // counted, never multiplied by the weight. Rows copied from a website estimate keep "per item" maths.
-type PkgRow = { id: number; label: string; weight: string; quantity: string; l: string; w: string; h: string; perItem?: boolean };
-const newPkgRow = (id: number): PkgRow => ({ id, label: "", weight: "", quantity: "1", l: "", w: "", h: "" });
+type PkgRow = { id: number; label: string; weight: string; boxes: string; quantity: string; l: string; w: string; h: string; perItem?: boolean };
+const newPkgRow = (id: number): PkgRow => ({ id, label: "", weight: "", boxes: "1", quantity: "1", l: "", w: "", h: "" });
 const toPackage = (r: PkgRow): ShipmentPackage => ({
   label: r.label.trim(),
   weight: parseFloat(r.weight) || 0,
   quantity: Math.max(1, parseInt(r.quantity) || 1),
+  boxes: Math.max(1, parseInt(r.boxes) || 1),
   dimensions: { l: parseFloat(r.l) || 0, w: parseFloat(r.w) || 0, h: parseFloat(r.h) || 0 },
   ...(!r.perItem && { weightIsTotal: true }),
 });
@@ -328,7 +330,7 @@ function pkgRowsFromEnquiry(e: SavedEnquiry): PkgRow[] {
   const list = e.packageList ?? [];
   if (!list.length) return [newPkgRow(1)];
   return list.map((p, i) => ({
-    id: i + 1, label: p.label || "", weight: p.weight ? String(p.weight) : "", quantity: String(p.quantity || 1),
+    id: i + 1, label: p.label || "", weight: p.weight ? String(p.weight) : "", boxes: String(p.boxes || 1), quantity: String(p.quantity || 1),
     l: p.dimensions?.l ? String(p.dimensions.l) : "", w: p.dimensions?.w ? String(p.dimensions.w) : "", h: p.dimensions?.h ? String(p.dimensions.h) : "",
     perItem: !p.weightIsTotal && (p.quantity || 1) > 1,
   }));
@@ -711,10 +713,14 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
                   <button type="button" onClick={() => removePkg(p.id)} className="text-xs text-red-500 hover:underline flex-shrink-0">Remove</button>
                 )}
               </div>
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-4 items-end">
                 <div>
-                  <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Number of boxes / pieces *</label>
-                  <input required type="number" min="1" value={p.quantity} onChange={(e) => updatePkg(p.id, { quantity: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" />
+                  <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Number of boxes *</label>
+                  <input required type="number" min="1" value={p.boxes} onChange={(e) => updatePkg(p.id, { boxes: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" aria-label={`Package ${i + 1} number of boxes`} />
+                </div>
+                <div>
+                  <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">Number of pieces *</label>
+                  <input required type="number" min="1" aria-label={`Package ${i + 1} number of pieces`} value={p.quantity} onChange={(e) => updatePkg(p.id, { quantity: e.target.value })} className="w-full px-3 py-2.5 border border-[#d4cbbf] text-sm rounded-sm bg-white" />
                 </div>
                 <div>
                   <label className="text-xs text-[#4a5568] uppercase tracking-wide block mb-1">{p.perItem ? "Weight per piece (kg) *" : "Total weight (kg) *"}</label>
@@ -736,7 +742,7 @@ function NewShipmentForm({ onCreated, fromEnquiry, onClearEnquiry }: {
               + Add another package
             </button>
             <span className="text-xs text-[#4a5568] mono">
-              {pkgs.length} package{pkgs.length > 1 ? "s" : ""} · {pricing.pieces} piece{pricing.pieces > 1 ? "s" : ""} · {pricing.actualKg} kg
+              {pkgs.length} package{pkgs.length > 1 ? "s" : ""} · {pricing.boxes} box{pricing.boxes > 1 ? "es" : ""} · {pricing.pieces} piece{pricing.pieces > 1 ? "s" : ""} · {pricing.actualKg} kg
             </span>
           </div>
         </div>
@@ -2009,7 +2015,7 @@ function ShipmentTable({ shipments, onRefresh }: { shipments: Shipment[]; onRefr
         const pk = getPackages(s);
         const t = packageTotals(pk, s.service);
         return pk.length > 1 ? (
-          <div className="mono text-[#0B1929] text-xs"><div>{t.actualKg.toFixed(1)}kg total</div><div className="text-[#4a5568]">{pk.length} packages · {t.pieces} pcs</div></div>
+          <div className="mono text-[#0B1929] text-xs"><div>{t.actualKg.toFixed(1)}kg total</div><div className="text-[#4a5568]">{pk.length} packages · {t.boxes ? `${t.boxes} boxes · ` : ""}{t.pieces} pcs</div></div>
         ) : (
           <div className="mono text-[#0B1929] text-xs whitespace-nowrap">
             <div>{pk[0].weightIsTotal ? `${pk[0].weight}kg · ${pk[0].quantity} pcs` : `${pk[0].weight}kg × ${pk[0].quantity}`}</div>
@@ -3252,7 +3258,7 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
                   {e.type === "contact" ? (e.details.message || "") : e.type === "quote" ? `${e.details.route || "—"} · ${e.details.service || ""}${e.details.weight ? ` · ${e.details.weight}kg` : ""}` : (
                     <>
                       {e.details.origin || "—"} → {e.details.destination || "—"} · {e.details.service || ""}
-                      {t ? ` · ${t.pieces} pcs, ${t.actualKg.toFixed(1)}kg` : ""}
+                      {t ? ` · ${t.boxes ? `${t.boxes} boxes, ` : ""}${t.pieces} pcs, ${t.actualKg.toFixed(1)}kg` : ""}
                     </>
                   )}
                 </span>
@@ -3302,7 +3308,8 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
                             <tr className="border-b border-[#d4cbbf] text-left text-[11px] text-[#4a5568] uppercase tracking-wide">
                               <th className="py-2 pr-3 font-medium">#</th>
                               <th className="py-2 pr-3 font-medium">Package</th>
-                              <th className="py-2 pr-3 font-medium">Qty</th>
+                              <th className="py-2 pr-3 font-medium">Boxes</th>
+                              <th className="py-2 pr-3 font-medium">Pieces</th>
                               <th className="py-2 pr-3 font-medium">Weight / item</th>
                               <th className="py-2 font-medium">Dimensions</th>
                             </tr>
@@ -3312,6 +3319,7 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
                               <tr key={i} className="border-b border-[#d4cbbf]/40">
                                 <td className="py-2 pr-3 mono text-[#C9A84C]">{i + 1}</td>
                                 <td className="py-2 pr-3 text-[#0B1929]">{p.label || "—"}</td>
+                                <td className="py-2 pr-3 mono">{p.boxes ?? "—"}</td>
                                 <td className="py-2 pr-3 mono">{p.quantity}</td>
                                 <td className="py-2 pr-3 mono">{p.weight} kg</td>
                                 <td className="py-2 mono">{p.dimensions.l && p.dimensions.w && p.dimensions.h ? `${p.dimensions.l} × ${p.dimensions.w} × ${p.dimensions.h} cm` : "—"}</td>
@@ -3321,7 +3329,7 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
                         </table>
                         {t && (
                           <div className="text-xs text-[#4a5568] mono mt-2">
-                            {pk.length} type{pk.length > 1 ? "s" : ""} · {t.pieces} pcs · actual {t.actualKg.toFixed(2)}kg · volumetric {t.volKg.toFixed(2)}kg · chargeable {t.chargeableKg.toFixed(2)}kg
+                            {pk.length} type{pk.length > 1 ? "s" : ""} · {t.boxes ? `${t.boxes} boxes · ` : ""}{t.pieces} pcs · actual {t.actualKg.toFixed(2)}kg · volumetric {t.volKg.toFixed(2)}kg · chargeable {t.chargeableKg.toFixed(2)}kg
                           </div>
                         )}
                       </div>

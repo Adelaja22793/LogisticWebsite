@@ -926,8 +926,8 @@ function TrackModal({ onClose, initialRef }: { onClose: () => void; initialRef?:
 
 // Matches a destination country to a row in the public rates table (e.g. "Nigeria → UK").
 // perItem: the weight and size are for each piece (multiplied by the quantity); otherwise for all pieces together.
-type PackageRow = { id: number; label: string; weight: string; quantity: string; l: string; w: string; h: string; perItem: boolean };
-const newPackage = (id: number): PackageRow => ({ id, label: "", weight: "", quantity: "1", l: "", w: "", h: "", perItem: true });
+type PackageRow = { id: number; label: string; weight: string; boxes: string; quantity: string; l: string; w: string; h: string; perItem: boolean };
+const newPackage = (id: number): PackageRow => ({ id, label: "", weight: "", boxes: "1", quantity: "1", l: "", w: "", h: "", perItem: true });
 
 // The "Getting the cargo to us" (drop off / collect) choice in the booking form. Hidden at the owner's request.
 const SHOW_COLLECTION = false;
@@ -993,7 +993,7 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
     return { ...p, weightNum: weight, qty, l, w, h };
   });
   const pkgList: ShipmentPackage[] = pkgCalc.map((p) => ({
-    label: p.label.trim(), weight: p.weightNum, quantity: p.qty, dimensions: { l: p.l, w: p.w, h: p.h },
+    label: p.label.trim(), weight: p.weightNum, quantity: p.qty, boxes: Math.max(1, parseInt(p.boxes) || 1), dimensions: { l: p.l, w: p.w, h: p.h },
     ...(!p.perItem && { weightIsTotal: true }),
   }));
   const totals = packageTotals(pkgList, form.service);
@@ -1056,7 +1056,7 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
             (p.l && p.w && p.h ? `, ${p.l} × ${p.w} × ${p.h} cm${p.perItem && p.qty > 1 ? " each" : ""}` : ", no dimensions given")
           )
           .join("\n"),
-        totals: `${packages.length} package type${packages.length > 1 ? "s" : ""}, ${totalPieces} piece${totalPieces > 1 ? "s" : ""} · actual ${actualKg.toFixed(2)} kg · volumetric ${volKg.toFixed(2)} kg`,
+        totals: `${packages.length} package type${packages.length > 1 ? "s" : ""}, ${totals.boxes} box${totals.boxes > 1 ? "es" : ""}, ${totalPieces} piece${totalPieces > 1 ? "s" : ""} · actual ${actualKg.toFixed(2)} kg · volumetric ${volKg.toFixed(2)} kg`,
         chargeableWeight: chargeableKg ? `${chargeableKg.toFixed(2)} kg` : "",
         estimate: hasEstimate ? `${naira(total)} (${rate!.route}, ₦${perKg.toLocaleString("en-NG")}/kg${doorCharge > 0 ? ` + doorstep ₦${doorPerKg.toLocaleString("en-NG")}/kg` : ""}${extraTotal > 0 ? ` + extras ${naira(extraTotal)}` : ""}${vatPercent > 0 ? ` incl. ${vatPercent}% VAT` : ""})` : "",
         cargo: form.cargo,
@@ -1180,10 +1180,14 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
                     </button>
                   )}
                 </div>
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 md:grid-cols-5 gap-3 items-end">
                   <div>
-                    <label className={label}>Number of boxes / pieces *</label>
-                    <input required type="number" min="1" value={p.quantity} onChange={(e) => updatePkg(p.id, { quantity: e.target.value })} className={`${input} bg-white`} />
+                    <label className={label}>Number of boxes *</label>
+                    <input required type="number" min="1" value={p.boxes} onChange={(e) => updatePkg(p.id, { boxes: e.target.value })} className={`${input} bg-white`} aria-label={`Package ${i + 1} number of boxes`} />
+                  </div>
+                  <div>
+                    <label className={label}>Number of pieces *</label>
+                    <input required type="number" min="1" aria-label={`Package ${i + 1} number of pieces`} value={p.quantity} onChange={(e) => updatePkg(p.id, { quantity: e.target.value })} className={`${input} bg-white`} />
                   </div>
                   <div>
                     <label className={label}>{p.perItem ? "Weight of each (kg) *" : "Total weight (kg) *"}</label>
@@ -1216,7 +1220,7 @@ function EnquiryModal({ onClose, signedIn, onAccount }: { onClose: () => void; s
                 + Add another package
               </button>
               <span className="text-xs text-[#4a5568] mono">
-                {packages.length} type{packages.length > 1 ? "s" : ""} · {totalPieces} piece{totalPieces > 1 ? "s" : ""} · {actualKg.toFixed(2)} kg
+                {packages.length} type{packages.length > 1 ? "s" : ""} · {totals.boxes} box{totals.boxes > 1 ? "es" : ""} · {totalPieces} piece{totalPieces > 1 ? "s" : ""} · {actualKg.toFixed(2)} kg
               </span>
             </div>
           </div>

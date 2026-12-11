@@ -141,13 +141,13 @@ ${box("Receiver", line("Name", receiver.name) + line("Phone", receiver.phone) + 
 
 <div class="grid mt">
 ${box("Shipment", line("Service", s.service === "Express Courier" && s.courier ? `Express Courier (${s.courier})` : s.service) + line("Delivery option", s.receiveBy === "door" ? "Doorstep delivery" : s.receiveBy === "pickup" ? "Office pick-up" : "") + line("Extra services", (s.addOns ?? []).map((a) => (a === "packaging" ? "Packaging" : "Warehousing")).join(", ") || "None") + line("Booked", day(s.createdAt)) + line("Estimated arrival", s.eta) + line("Status", s.status))}
-${box("Weight", line("Pieces", String(t.pieces)) + line("Actual weight", kg(t.actualKg)) + line("Volumetric", kg(t.volKg)) + line("Chargeable", kg(t.chargeableKg)))}
+${box("Weight", (t.boxes ? line("Boxes", String(t.boxes)) : "") + line("Pieces", String(t.pieces)) + line("Actual weight", kg(t.actualKg)) + line("Volumetric", kg(t.volKg)) + line("Chargeable", kg(t.chargeableKg)))}
 </div>
 
 <section class="box mt"><h3>Packages</h3>
-<table><thead><tr><th>#</th><th>Description</th><th class="r">Pcs</th><th class="r">Weight each</th><th>Dimensions (cm)</th><th class="r">Total weight</th></tr></thead><tbody>
-${pk.map((p, i) => `<tr><td>${i + 1}</td><td>${esc(p.label || `Package ${i + 1}`)}</td><td class="r">${p.quantity}</td><td class="r">${p.weightIsTotal ? "—" : esc(kg(p.weight))}</td><td>${p.dimensions?.l ? `${p.dimensions.l} × ${p.dimensions.w} × ${p.dimensions.h}` : "—"}</td><td class="r">${esc(kg(p.weightIsTotal ? p.weight : p.weight * p.quantity))}</td></tr>`).join("")}
-<tr class="tot"><td colspan="2">Total</td><td class="r">${t.pieces}</td><td></td><td></td><td class="r">${esc(kg(t.actualKg))}</td></tr>
+<table><thead><tr><th>#</th><th>Description</th><th class="r">Boxes</th><th class="r">Pcs</th><th class="r">Weight each</th><th>Dimensions (cm)</th><th class="r">Total weight</th></tr></thead><tbody>
+${pk.map((p, i) => `<tr><td>${i + 1}</td><td>${esc(p.label || `Package ${i + 1}`)}</td><td class="r">${p.boxes ?? "—"}</td><td class="r">${p.quantity}</td><td class="r">${p.weightIsTotal ? "—" : esc(kg(p.weight))}</td><td>${p.dimensions?.l ? `${p.dimensions.l} × ${p.dimensions.w} × ${p.dimensions.h}` : "—"}</td><td class="r">${esc(kg(p.weightIsTotal ? p.weight : p.weight * p.quantity))}</td></tr>`).join("")}
+<tr class="tot"><td colspan="2">Total</td><td class="r">${t.boxes || "—"}</td><td class="r">${t.pieces}</td><td></td><td></td><td class="r">${esc(kg(t.actualKg))}</td></tr>
 </tbody></table>
 <div class="ln mt"><span>Contents</span><b>${esc(s.cargoDesc || "—")}</b></div>
 </section>

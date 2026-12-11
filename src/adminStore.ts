@@ -172,6 +172,8 @@ export type ShipmentPackage = {
   weight: number;
   /** Number of items (pieces). */
   quantity: number;
+  /** Number of boxes the pieces came in (counted on its own; older records have none). */
+  boxes?: number;
   /** The weight and dimensions are for the whole package; pieces are only counted, not multiplied. */
   weightIsTotal?: boolean;
   dimensions: { l: number; w: number; h: number }; // cm per item
@@ -186,22 +188,23 @@ export function getPackages(s: Pick<Shipment, "packages" | "weight" | "quantity"
 /** Totals across packages. Air divisor 5000, sea 1000; chargeable = max(total actual, total volumetric). */
 export function packageTotals(packages: ShipmentPackage[], service: string) {
   const divisor = service === "Sea Freight" ? 1000 : 5000;
-  let pieces = 0, actualKg = 0, volKg = 0;
+  let pieces = 0, boxes = 0, actualKg = 0, volKg = 0;
   for (const p of packages) {
     const q = Math.max(1, p.quantity || 1);
+    boxes += p.boxes || 0;
     const times = p.weightIsTotal ? 1 : q;
     pieces += q;
     actualKg += (p.weight || 0) * times;
     const d = p.dimensions || { l: 0, w: 0, h: 0 };
     volKg += ((d.l * d.w * d.h) / divisor) * times;
   }
-  return { pieces, actualKg, volKg, chargeableKg: Math.max(actualKg, volKg) };
+  return { pieces, boxes, actualKg, volKg, chargeableKg: Math.max(actualKg, volKg) };
 }
 
 /** Short human text, e.g. "Carton: 2 × 10kg (50×40×30cm)". */
 export function describePackage(p: ShipmentPackage, i: number): string {
   const d = p.dimensions;
-  const body = p.weightIsTotal ? `${p.quantity} pcs, ${p.weight}kg` : `${p.quantity} × ${p.weight}kg`;
+  const body = (p.boxes ? `${p.boxes} box${p.boxes > 1 ? "es" : ""}, ` : "") + (p.weightIsTotal ? `${p.quantity} pcs, ${p.weight}kg` : `${p.quantity} × ${p.weight}kg`);
   return `${p.label || `Package ${i + 1}`}: ${body}` + (d && d.l && d.w && d.h ? ` (${d.l}×${d.w}×${d.h}cm)` : "");
 }
 

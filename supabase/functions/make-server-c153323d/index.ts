@@ -355,7 +355,7 @@ async function deletePod(ref: string) {
   await kv.del(podKey(ref));
 }
 
-type ShipmentPackage = { label: string; weight: number; quantity: number; dimensions: { l: number; w: number; h: number }; weightIsTotal?: boolean };
+type ShipmentPackage = { label: string; weight: number; quantity: number; boxes?: number; dimensions: { l: number; w: number; h: number }; weightIsTotal?: boolean };
 
 function sanitizePackages(v: unknown): ShipmentPackage[] {
   if (!Array.isArray(v)) return [];
@@ -363,6 +363,7 @@ function sanitizePackages(v: unknown): ShipmentPackage[] {
     label: str(p?.label, 60),
     weight: num(p?.weight),
     quantity: Math.max(1, Math.round(num(p?.quantity)) || 1),
+    ...(num(p?.boxes) > 0 && { boxes: Math.min(100000, Math.round(num(p.boxes))) }),
     dimensions: { l: num(p?.dimensions?.l), w: num(p?.dimensions?.w), h: num(p?.dimensions?.h) },
     ...(p?.weightIsTotal === true && { weightIsTotal: true }),
   })).filter((p) => p.weight > 0);
