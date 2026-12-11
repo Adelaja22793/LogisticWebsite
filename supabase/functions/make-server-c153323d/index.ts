@@ -2949,6 +2949,7 @@ app.delete(`${P}/admin/shipments/:ref`, async (c) => {
 });
 
 app.put(`${P}/admin/invoice-extras`, async (c) => {
+  if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can change rates and add-ons." }, 403);
   try {
     const b = await c.req.json().catch(() => ({}));
     if (!Array.isArray(b.extras)) return c.json({ error: "extras must be a list" }, 400);
@@ -3013,6 +3014,7 @@ app.get(`${P}/admin/fees`, async (c) => {
 });
 
 app.put(`${P}/admin/fees`, async (c) => {
+  if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can change rates and add-ons." }, 403);
   try {
     const b = await c.req.json().catch(() => ({}));
     const f = b.fees ?? {};
@@ -3043,6 +3045,7 @@ app.put(`${P}/admin/fees`, async (c) => {
 });
 
 app.put(`${P}/admin/rates`, async (c) => {
+  if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can change rates and add-ons." }, 403);
   try {
     const b = await c.req.json().catch(() => ({}));
     if (!Array.isArray(b.rates)) return c.json({ error: "rates must be a list" }, 400);

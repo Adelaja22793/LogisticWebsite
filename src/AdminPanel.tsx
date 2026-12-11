@@ -3623,8 +3623,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
       ...(isOwner ? [{ id: "customers" as Tab, label: "Customer Accounts", icon: "users" as IconName }] : []),
     ] },
     { title: "Business", items: [
-      { id: "rates", label: "Rates & Add-ons", icon: "tag" },
-      ...(isOwner ? [{ id: "finance" as Tab, label: "Finance Dashboard", icon: "chart" as IconName }, { id: "reports" as Tab, label: "Reports", icon: "chart" as IconName }] : []),
+      ...(isOwner ? [{ id: "rates" as Tab, label: "Rates & Add-ons", icon: "tag" as IconName }, { id: "finance" as Tab, label: "Finance Dashboard", icon: "chart" as IconName }, { id: "reports" as Tab, label: "Reports", icon: "chart" as IconName }] : []),
     ] },
     // Settings are for owners only; admins don't see this group.
     ...(isOwner ? [{ title: "Settings", items: [
@@ -3639,7 +3638,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
   return (
     <AdminShell
       me={me}
-      groups={groups}
+      groups={groups.filter((g) => g.items.length > 0)}
       tab={tab}
       title={current?.label ?? ""}
       onTab={setTab}
@@ -3700,7 +3699,9 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
               <div className="grid md:grid-cols-4 gap-5">
                 {[
                   ["1. Register", "Fill in customer details, cargo, dimensions & quantity. A tracking reference is auto-generated."],
-                  ["2. Set Rates", "Update shipping rates and invoice add-ons in Rates & Add-ons. Changes show on the website straight away."],
+                  isOwner
+                    ? ["2. Set Rates", "Update shipping rates and invoice add-ons in Rates & Add-ons. Changes show on the website straight away."]
+                    : ["2. Send Invoice", "Send the customer their invoice from All Shipments so they can pay. Rates are set by the owner."],
                   ["3. Share Ref", "Give the tracking reference to the customer so they can monitor their shipment online."],
                   ["4. Update Status", "As the cargo moves, tick off journey steps in All Shipments → Update."],
                 ].map(([t, d]) => (
@@ -3768,7 +3769,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
 
         {tab === "backup" && isOwner && <BackupPanel />}
 
-        {tab === "rates" && (
+        {tab === "rates" && isOwner && (
           <div className="space-y-6">
             <div className="bg-white border border-[#d4cbbf] p-8">
               <RatesManager />
