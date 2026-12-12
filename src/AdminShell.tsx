@@ -5,7 +5,7 @@ import BrandLogo from "./BrandLogo";
 
 export type IconName =
   | "dashboard" | "plus" | "package" | "inbox" | "tag" | "chart" | "globe" | "users" | "history"
-  | "menu" | "close" | "logout" | "key" | "back" | "collapse" | "more" | "download";
+  | "menu" | "close" | "logout" | "key" | "back" | "collapse" | "more" | "download" | "bank";
 
 const PATHS: Record<IconName, string> = {
   dashboard: "M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z",
@@ -14,6 +14,7 @@ const PATHS: Record<IconName, string> = {
   inbox: "M22 12h-6l-2 3h-4l-2-3H2M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z",
   tag: "M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8zM7.5 7.5h.01",
   chart: "M3 3v18h18M7 15l4-4 3 3 6-6",
+  bank: "M3 21h18M4 10h16M5 10v8M9.5 10v8M14.5 10v8M19 10v8M12 3l9 5H3z",
   globe: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18",
   users: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8",
   history: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 3",

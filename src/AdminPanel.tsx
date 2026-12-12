@@ -1022,7 +1022,8 @@ function EnquiryEmailBox({ publicEmail }: { publicEmail: string }) {
   );
 }
 
-function SiteContactEditor() {
+/** Website Details (contact info and social media), or with bank, the Bank Accounts page. Both save the same settings. */
+function SiteContactEditor({ bank = false }: { bank?: boolean }) {
   const live = useSiteContact();
   const [form, setForm] = useState<SiteContact>(live);
   const [touched, setTouched] = useState(false);
@@ -1042,7 +1043,7 @@ function SiteContactEditor() {
       const saved = await saveSiteContact({ ...form, phone: splitNumbers(form.phone).join(", "), whatsapp: splitNumbers(form.whatsapp).join(", "), phone2: "", whatsapp2: "" });
       setSiteContact(saved);
       setTouched(false);
-      setMsg({ ok: true, text: "Saved. The website now shows these details." });
+      setMsg({ ok: true, text: bank ? "Saved. Invoices now show these bank details." : "Saved. The website now shows these details." });
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : "Could not save." });
     } finally {
@@ -1063,41 +1064,15 @@ function SiteContactEditor() {
     <div className="grid lg:grid-cols-[1fr_320px] gap-6">
       <form onSubmit={save} className="bg-white border border-[#d4cbbf] p-8 space-y-5">
         <div>
-          <h2 className="serif text-2xl text-[#0B1929]">Website Details</h2>
-          <p className="text-sm text-[#4a5568] mt-1">The phone number, email and address customers see on the website, invoices, waybills and reports.</p>
+          <h2 className="serif text-2xl text-[#0B1929]">{bank ? "Bank Accounts" : "Website Details"}</h2>
+          <p className="text-sm text-[#4a5568] mt-1">{bank
+            ? "The company accounts customers pay into by bank transfer. They show on invoices, the payment screen and emailed invoices."
+            : "The phone number, email and address customers see on the website, invoices, waybills and reports."}</p>
         </div>
-        <div className="grid sm:grid-cols-2 gap-4">
-          <div>
-            <label className={label}>Phone number(s) *</label>
-            <input required value={form.phone} onChange={(e) => set("phone", e.target.value)} className={input} placeholder="+234 803 123 4567, +234 812 555 0202" />
-            {badPhone
-              ? <p className="text-xs text-red-500 mt-1">Enter at most 2 numbers.</p>
-              : <p className="text-xs text-[#4a5568] mt-1">One or two numbers. Put a comma between two numbers.</p>}
-          </div>
-          <div>
-            <label className={label}>WhatsApp number(s)</label>
-            <input value={form.whatsapp} onChange={(e) => set("whatsapp", e.target.value)} className={input} placeholder="Optional, e.g. +234 803 123 4567" />
-            {badWa
-              ? <p className="text-xs text-red-500 mt-1">{was.length > 2 ? "Enter at most 2 numbers." : "Enter each full number, e.g. +234 803 123 4567, +234 812 555 0202."}</p>
-              : <p className="text-xs text-[#4a5568] mt-1">One or two numbers. Put a comma between two numbers.</p>}
-          </div>
-        </div>
-        <div>
-          <label className={label}>Email address *</label>
-          <input required type="email" value={form.email} onChange={(e) => set("email", e.target.value)} className={input} placeholder="info@hamsygglobal.com" />
-          <p className="text-xs text-[#4a5568] mt-1">Shown to customers on the website, invoices and waybills.</p>
-        </div>
-        <EnquiryEmailBox publicEmail={form.email} />
-        <div>
-          <label className={label}>Office address *</label>
-          <textarea required rows={3} value={form.address} onChange={(e) => set("address", e.target.value)} className={`${input} resize-none`} placeholder="Street, area, city" />
-        </div>
-        <div>
-          <label className={label}>Opening hours</label>
-          <input value={form.hours} onChange={(e) => set("hours", e.target.value)} className={input} placeholder="Mon – Sat, 8am – 6pm WAT" />
-        </div>
-        <div className="border-t border-[#d4cbbf] pt-5">
-          <div className="text-sm text-[#0B1929] font-medium">Bank account for transfers</div>
+        {bank ? (
+          <>
+        <div className="pt-1">
+          <div className="text-sm text-[#0B1929] font-medium">Naira (₦) account</div>
           <p className="text-xs text-[#4a5568] mt-0.5 mb-3">Customers see this on their invoice and payment screen. Leave empty to hide the "Pay by bank transfer" option.</p>
           <div className="grid sm:grid-cols-2 gap-4">
             <div>
@@ -1142,6 +1117,39 @@ function SiteContactEditor() {
             <textarea rows={2} value={form.usdNote ?? ""} onChange={(e) => set("usdNote", e.target.value)} className={`${input} resize-none`} placeholder="e.g. Correspondent bank: Citibank New York, SWIFT CITIUS33" />
           </div>
         </div>
+          </>
+        ) : (
+          <>
+        <div className="grid sm:grid-cols-2 gap-4">
+          <div>
+            <label className={label}>Phone number(s) *</label>
+            <input required value={form.phone} onChange={(e) => set("phone", e.target.value)} className={input} placeholder="+234 803 123 4567, +234 812 555 0202" />
+            {badPhone
+              ? <p className="text-xs text-red-500 mt-1">Enter at most 2 numbers.</p>
+              : <p className="text-xs text-[#4a5568] mt-1">One or two numbers. Put a comma between two numbers.</p>}
+          </div>
+          <div>
+            <label className={label}>WhatsApp number(s)</label>
+            <input value={form.whatsapp} onChange={(e) => set("whatsapp", e.target.value)} className={input} placeholder="Optional, e.g. +234 803 123 4567" />
+            {badWa
+              ? <p className="text-xs text-red-500 mt-1">{was.length > 2 ? "Enter at most 2 numbers." : "Enter each full number, e.g. +234 803 123 4567, +234 812 555 0202."}</p>
+              : <p className="text-xs text-[#4a5568] mt-1">One or two numbers. Put a comma between two numbers.</p>}
+          </div>
+        </div>
+        <div>
+          <label className={label}>Email address *</label>
+          <input required type="email" value={form.email} onChange={(e) => set("email", e.target.value)} className={input} placeholder="info@hamsygglobal.com" />
+          <p className="text-xs text-[#4a5568] mt-1">Shown to customers on the website, invoices and waybills.</p>
+        </div>
+        <EnquiryEmailBox publicEmail={form.email} />
+        <div>
+          <label className={label}>Office address *</label>
+          <textarea required rows={3} value={form.address} onChange={(e) => set("address", e.target.value)} className={`${input} resize-none`} placeholder="Street, area, city" />
+        </div>
+        <div>
+          <label className={label}>Opening hours</label>
+          <input value={form.hours} onChange={(e) => set("hours", e.target.value)} className={input} placeholder="Mon – Sat, 8am – 6pm WAT" />
+        </div>
         <div className="border-t border-[#d4cbbf] pt-5">
           <div className="text-sm text-[#0B1929] font-medium">Social media</div>
           <p className="text-xs text-[#4a5568] mt-0.5 mb-3">Paste the link to each page, or just the @handle. Icons show in the website footer and contact section. Leave empty to hide one.</p>
@@ -1159,12 +1167,38 @@ function SiteContactEditor() {
             })}
           </div>
         </div>
+          </>
+        )}
         {msg && <p className={`text-sm ${msg.ok ? "text-green-700" : "text-red-500"}`}>{msg.ok ? "✓ " : ""}{msg.text}</p>}
         <button type="submit" disabled={saving || !touched || badWa || badPhone || badSocial || badSwift} className="btn-gold px-6 py-3 text-sm rounded-sm font-semibold disabled:opacity-50">
           {saving ? "Saving…" : "Save Details"}
         </button>
       </form>
       <div className="bg-[#0B1929] p-6 text-white h-fit">
+        {bank ? (
+          <>
+        {form.accountNumber && (
+          <div className="mb-6 last:mb-0 text-sm text-white/70 space-y-1">
+            <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-2">Naira account on invoices</div>
+            <div>{form.bankName || "—"}</div>
+            <div className="mono text-white">{form.accountNumber}</div>
+            <div>{form.accountName || "—"}</div>
+          </div>
+        )}
+        {form.usdAccountNumber && (
+          <div className="mb-6 last:mb-0 text-sm text-white/70 space-y-1">
+            <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-2">Dollar account on invoices</div>
+            <div>{form.usdBankName || "—"}</div>
+            <div className="mono text-white">{form.usdAccountNumber}</div>
+            <div>{form.usdAccountName || "—"}</div>
+            {form.usdSwift && <div className="mono">SWIFT: {form.usdSwift}</div>}
+            {form.usdNote && <div className="text-xs whitespace-pre-line">{form.usdNote}</div>}
+          </div>
+        )}
+            {!form.accountNumber && !form.usdAccountNumber && <div className="text-sm text-white/60">No bank account yet. Customers won't see the "Pay by bank transfer" option until you add one.</div>}
+          </>
+        ) : (
+          <>
         <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-4">How it looks on the website</div>
         <div className="space-y-2.5 text-white/70 text-sm">
           <div>{form.email || "—"}</div>
@@ -1179,23 +1213,7 @@ function SiteContactEditor() {
             <SocialLinks contact={form} />
           </div>
         )}
-        {form.accountNumber && (
-          <div className="mt-6 pt-4 border-t border-white/10 text-sm text-white/70 space-y-1">
-            <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-2">On invoices</div>
-            <div>{form.bankName || "—"}</div>
-            <div className="mono text-white">{form.accountNumber}</div>
-            <div>{form.accountName || "—"}</div>
-          </div>
-        )}
-        {form.usdAccountNumber && (
-          <div className="mt-6 pt-4 border-t border-white/10 text-sm text-white/70 space-y-1">
-            <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-2">Dollar account on invoices</div>
-            <div>{form.usdBankName || "—"}</div>
-            <div className="mono text-white">{form.usdAccountNumber}</div>
-            <div>{form.usdAccountName || "—"}</div>
-            {form.usdSwift && <div className="mono">SWIFT: {form.usdSwift}</div>}
-            {form.usdNote && <div className="text-xs whitespace-pre-line">{form.usdNote}</div>}
-          </div>
+          </>
         )}
       </div>
     </div>
@@ -3615,7 +3633,7 @@ function EnquiriesInbox({ onCount, onRegister }: { onCount: (n: number) => void;
 // ─── Admin Panel ──────────────────────────────────────────────────────────────
 
 type NavItem = ShellNavItem & { id: Tab; icon: IconName };
-type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "reports" | "finance" | "staff" | "customers" | "activity" | "contact" | "backup";
+type Tab = "dashboard" | "register" | "shipments" | "rates" | "enquiries" | "reports" | "finance" | "staff" | "customers" | "activity" | "contact" | "bank" | "backup";
 
 export default function AdminPanel({ onExit }: { onExit: () => void }) {
   const [authed, setAuthed] = useState(() => isLoggedIn());
@@ -3667,6 +3685,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
     // Settings are for owners only; admins don't see this group.
     ...(isOwner ? [{ title: "Settings", items: [
       { id: "contact" as Tab, label: "Website Details", icon: "globe" as IconName },
+      { id: "bank" as Tab, label: "Bank Accounts", icon: "bank" as IconName },
       { id: "staff" as Tab, label: "Staff Accounts", icon: "users" as IconName },
       { id: "activity" as Tab, label: "Activity Log", icon: "history" as IconName },
       // Backup is for the developer only (the master "admin" sign-in), not the client's owners.
@@ -3806,6 +3825,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
         {tab === "reports" && isOwner && <ReportsView shipments={shipments} preparedBy={me.name} showProfit />}
 
         {tab === "contact" && isOwner && <SiteContactEditor />}
+        {tab === "bank" && isOwner && <SiteContactEditor bank />}
 
         {tab === "backup" && isDeveloper && <BackupPanel />}
 
