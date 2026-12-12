@@ -3670,7 +3670,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
   const isDeveloper = me.username === "admin";
   // Finance accounts only see the Finance Dashboard.
   const groups: { title: string; items: NavItem[] }[] = isFinance ? [
-    { title: "Finance", items: [{ id: "finance", label: "Finance Dashboard", icon: "chart" }] },
+    { title: "Finance", items: [{ id: "finance", label: "Finance Dashboard", icon: "chart" }, { id: "bank", label: "Bank Accounts", icon: "bank" }] },
   ] : [
     { title: "Operations", items: [
       { id: "dashboard", label: "Dashboard", icon: "dashboard" },
@@ -3825,7 +3825,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
         {tab === "reports" && isOwner && <ReportsView shipments={shipments} preparedBy={me.name} showProfit />}
 
         {tab === "contact" && isOwner && <SiteContactEditor />}
-        {tab === "bank" && isOwner && <SiteContactEditor bank />}
+        {tab === "bank" && (isOwner || isFinance) && <SiteContactEditor bank />}
 
         {tab === "backup" && isDeveloper && <BackupPanel />}
 

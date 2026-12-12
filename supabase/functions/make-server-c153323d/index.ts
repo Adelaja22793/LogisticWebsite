@@ -632,8 +632,10 @@ app.use(`${P}/admin/*`, async (c, next) => {
   // Finance accounts only see the finance dashboard: they may read shipments and manage their own password.
   if (session.role === "finance") {
     const path = c.req.path.slice(`${P}/admin`.length);
-    const ok = (c.req.method === "GET" && (path === "/shipments" || path === "/me")) || path === "/me/password";
-    if (!ok) return c.json({ error: "Finance accounts can only view the finance dashboard." }, 403);
+    // They may also update the bank accounts (the site-contact handler only takes the bank fields from them).
+    const ok = (c.req.method === "GET" && (path === "/shipments" || path === "/me")) || path === "/me/password"
+      || (c.req.method === "PUT" && path === "/site-contact");
+    if (!ok) return c.json({ error: "Finance accounts can only view the finance dashboard and bank accounts." }, 403);
   }
   return next();
 });
@@ -2624,9 +2626,15 @@ app.put(`${P}/admin/notify-email`, async (c) => {
 });
 
 app.put(`${P}/admin/site-contact`, async (c) => {
-  if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can change the website details." }, 403);
+  const role = c.get("session")?.role;
+  if (role !== "owner" && role !== "finance") return c.json({ error: "Only owners can change the website details." }, 403);
+  // Finance accounts can change only the bank accounts; everything else is kept as saved.
+  const bankOnly = role === "finance";
+  const BANK_KEYS = ["bankName", "accountName", "accountNumber", "usdBankName", "usdAccountName", "usdAccountNumber", "usdSwift", "usdNote"] as const;
   try {
-    const b = await c.req.json().catch(() => ({}));
+    const body = await c.req.json().catch(() => ({}));
+    const saved: Partial<SiteContact> = (await kv.get(CONTACT_KEY)) ?? {};
+    const b: any = bankOnly ? { ...saved, ...Object.fromEntries(BANK_KEYS.map((k) => [k, body?.[k]])) } : body;
     const next: SiteContact = {
       phone: str(b.phone, 60),
       whatsapp: str(b.whatsapp, 60),
@@ -2652,7 +2660,7 @@ app.put(`${P}/admin/site-contact`, async (c) => {
     };
     for (const k of ["facebook", "instagram", "x", "tiktok", "linkedin", "youtube"] as const) {
       const v = next[k];
-      if (v && (/\s/.test(v) || (/^[a-z][a-z0-9+.-]*:/i.test(v) && !/^https?:\/\//i.test(v)))) {
+      if (!bankOnly && v && (/\s/.test(v) || (/^[a-z][a-z0-9+.-]*:/i.test(v) && !/^https?:\/\//i.test(v)))) {
         return c.json({ error: `The ${CONTACT_LABELS[k]} link doesn't look right. Paste the full page link or just the @handle.` }, 400);
       }
     }
@@ -2667,15 +2675,18 @@ app.put(`${P}/admin/site-contact`, async (c) => {
     }
     if (next.usdAccountNumber && !/^[A-Z0-9]{6,34}$/.test(next.usdAccountNumber)) return c.json({ error: "The dollar account number should be 6 to 34 letters or digits" }, 400);
     if (next.usdSwift && !/^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(next.usdSwift)) return c.json({ error: "The SWIFT code should be 8 or 11 characters, like GTBINGLA" }, 400);
-    if (!next.email || !EMAIL_RE.test(next.email)) return c.json({ error: "Please enter a valid email address" }, 400);
-    if (!next.phone) return c.json({ error: "Please enter a phone number" }, 400);
-    if (!next.address) return c.json({ error: "Please enter the office address" }, 400);
-    const prev: Partial<SiteContact> = (await kv.get(CONTACT_KEY)) ?? {};
+    if (!bankOnly) {
+      if (!next.email || !EMAIL_RE.test(next.email)) return c.json({ error: "Please enter a valid email address" }, 400);
+      if (!next.phone) return c.json({ error: "Please enter a phone number" }, 400);
+      if (!next.address) return c.json({ error: "Please enter the office address" }, 400);
+    }
+    const prev = saved;
     await kv.set(CONTACT_KEY, next);
     const details = (Object.keys(CONTACT_LABELS) as (keyof SiteContact)[])
       .filter((k) => (prev[k] ?? "") !== next[k])
       .map((k) => changeLine(CONTACT_LABELS[k], prev[k] ?? "", next[k]));
-    if (details.length) await logBy(c, "settings", "contact", "Updated website contact details", details);
+    const bankChange = (Object.keys(CONTACT_LABELS) as (keyof SiteContact)[]).filter((k) => (prev[k] ?? "") !== next[k]).every((k) => (BANK_KEYS as readonly string[]).includes(k));
+    if (details.length) await logBy(c, "settings", "contact", bankChange ? "Updated bank accounts" : "Updated website contact details", details);
     return c.json({ contact: next });
   } catch (e) {
     console.log("PUT /admin/site-contact failed:", e);
