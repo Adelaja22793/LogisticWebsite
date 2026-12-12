@@ -3649,6 +3649,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
 
   const isOwner = me.role === "owner";
   const isFinance = me.role === "finance";
+  const isDeveloper = me.username === "admin";
   // Finance accounts only see the Finance Dashboard.
   const groups: { title: string; items: NavItem[] }[] = isFinance ? [
     { title: "Finance", items: [{ id: "finance", label: "Finance Dashboard", icon: "chart" }] },
@@ -3668,7 +3669,8 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
       { id: "contact" as Tab, label: "Website Details", icon: "globe" as IconName },
       { id: "staff" as Tab, label: "Staff Accounts", icon: "users" as IconName },
       { id: "activity" as Tab, label: "Activity Log", icon: "history" as IconName },
-      { id: "backup" as Tab, label: "Backup", icon: "download" as IconName },
+      // Backup is for the developer only (the master "admin" sign-in), not the client's owners.
+      ...(isDeveloper ? [{ id: "backup" as Tab, label: "Backup", icon: "download" as IconName }] : []),
     ] }] : []),
   ];
   const current = groups.flatMap((g) => g.items).find((i) => i.id === tab);
@@ -3702,7 +3704,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
                 <span className="text-[#C9A84C] text-xs font-semibold uppercase tracking-wide">View →</span>
               </button>
             )}
-            {isOwner && <BackupReminder onOpen={() => setTab("backup")} />}
+            {isDeveloper && <BackupReminder onOpen={() => setTab("backup")} />}
             <DashboardStats shipments={shipments} />
             <div className="bg-white border border-[#d4cbbf] p-6">
               <div className="flex items-center justify-between mb-5">
@@ -3805,7 +3807,7 @@ export default function AdminPanel({ onExit }: { onExit: () => void }) {
 
         {tab === "contact" && isOwner && <SiteContactEditor />}
 
-        {tab === "backup" && isOwner && <BackupPanel />}
+        {tab === "backup" && isDeveloper && <BackupPanel />}
 
         {tab === "rates" && isOwner && (
           <div className="space-y-6">

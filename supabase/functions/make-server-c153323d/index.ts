@@ -2927,7 +2927,8 @@ const BACKUP_SKIP = ["ratelimit:", "clientotp:"];
 const LAST_BACKUP_KEY = "settings:lastBackup";
 
 app.get(`${P}/admin/backup`, async (c) => {
-  if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can download a backup." }, 403);
+  // Backups are for the developer only: the master "admin" sign-in (ADMIN_PASSWORD).
+  if (c.get("session")?.username !== MASTER_USERNAME) return c.json({ error: "Only the developer can download a backup." }, 403);
   try {
     const rows: { key: string; value: unknown }[] = (await kv.pages("", "value"))
       .filter((r) => !BACKUP_SKIP.some((p) => r.key.startsWith(p)) && r.key !== LAST_BACKUP_KEY);
@@ -2947,7 +2948,7 @@ app.get(`${P}/admin/backup`, async (c) => {
 });
 
 app.get(`${P}/admin/backup/status`, async (c) => {
-  if (c.get("session")?.role !== "owner") return c.json({ error: "Only owners can see backups." }, 403);
+  if (c.get("session")?.username !== MASTER_USERNAME) return c.json({ error: "Only the developer can see backups." }, 403);
   try {
     return c.json({ last: (await kv.get(LAST_BACKUP_KEY)) ?? null });
   } catch (e) {
