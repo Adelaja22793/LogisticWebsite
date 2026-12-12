@@ -17,6 +17,14 @@ export type SiteContact = {
   bankName: string;
   accountName: string;
   accountNumber: string;
+  /** Company dollar (USD / domiciliary) account for customers paying from abroad. Empty when not set. */
+  usdBankName: string;
+  usdAccountName: string;
+  usdAccountNumber: string;
+  /** SWIFT / BIC code of the bank. */
+  usdSwift: string;
+  /** Anything else a foreign sender needs, e.g. correspondent bank or routing number. */
+  usdNote: string;
   /** Social media accounts: a full link or just the @handle. Empty ones are hidden. */
   facebook: string;
   instagram: string;
@@ -39,6 +47,11 @@ export const DEFAULT_CONTACT: SiteContact = {
   bankName: "",
   accountName: "",
   accountNumber: "",
+  usdBankName: "",
+  usdAccountName: "",
+  usdAccountNumber: "",
+  usdSwift: "",
+  usdNote: "",
   facebook: "",
   instagram: "",
   x: "",

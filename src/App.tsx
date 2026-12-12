@@ -1481,7 +1481,7 @@ function InvoiceModal({ onClose, mode = "invoice", onPaid, preset, prefill }: {
   // Opened from the client portal for a shipment with no email on file: ask for one (Paystack sends the receipt there).
   // Paystack only when the server has it set up; otherwise customers pay by bank transfer.
   const payOnline = contact.payOnline !== false;
-  const hasBank = !!contact.accountNumber;
+  const hasBank = !!(contact.accountNumber || contact.usdAccountNumber);
   const needsEmail = payOnline && !!preset && !preset.email;
   const payNow = async () => {
     if (!shipment || paid || paying) return;

@@ -691,12 +691,15 @@ type SiteContact = {
   phone2: string; whatsapp2: string;
   // Bank account customers can pay into by transfer (all optional).
   bankName: string; accountName: string; accountNumber: string;
+  // Company dollar (USD) account for customers paying from abroad (all optional).
+  usdBankName: string; usdAccountName: string; usdAccountNumber: string; usdSwift: string; usdNote: string;
   // Social media accounts: a link or an @handle (all optional).
   facebook: string; instagram: string; x: string; tiktok: string; linkedin: string; youtube: string;
 };
 const CONTACT_LABELS: Record<keyof SiteContact, string> = {
   phone: "Phone", whatsapp: "WhatsApp", phone2: "Second phone", whatsapp2: "Second WhatsApp", email: "Email", address: "Address", hours: "Opening hours",
   bankName: "Bank", accountName: "Account name", accountNumber: "Account number",
+  usdBankName: "Dollar account bank", usdAccountName: "Dollar account name", usdAccountNumber: "Dollar account number", usdSwift: "Dollar account SWIFT code", usdNote: "Dollar account other details",
   facebook: "Facebook", instagram: "Instagram", x: "X (Twitter)", tiktok: "TikTok", linkedin: "LinkedIn", youtube: "YouTube",
 };
 
@@ -1145,6 +1148,11 @@ async function sendInvoiceEmail(s: Shipment): Promise<{ ok: boolean; error?: str
   const bank: [string, string][] = contact.accountNumber
     ? [["Bank", contact.bankName || "—"], ["Account number", contact.accountNumber], ["Account name", contact.accountName || "—"]]
     : [];
+  const usd: [string, string][] = contact.usdAccountNumber
+    ? [["Bank", contact.usdBankName || "—"], ["Account number", contact.usdAccountNumber], ["Account name", contact.usdAccountName || "—"],
+      ...(contact.usdSwift ? [["SWIFT / BIC", contact.usdSwift] as [string, string]] : []),
+      ...(contact.usdNote ? [["Other details", contact.usdNote] as [string, string]] : [])]
+    : [];
   const details: [string, string][] = [
     ["Tracking number", s.ref], ["Route", `${s.origin || "—"} → ${s.destination || "—"}`], ["Service", s.service],
   ];
@@ -1164,11 +1172,13 @@ ${rows.map(([k, v]) => `<tr><td style="${td};color:#4a5568;width:170px">${escape
 ${table(details)}
 <div style="padding:20px"><a href="${escapeHtml(online ? payLink(s) : trackLink(s.ref))}" style="display:inline-block;background:#C9A84C;color:#0B1929;text-decoration:none;font-weight:bold;padding:12px 22px;border-radius:4px">${online ? "View invoice &amp; pay online" : "Track shipment"}</a></div>
 ${bank.length ? `<p style="padding:16px 20px 0;margin:0;font-size:13px;color:#4a5568;text-transform:uppercase;letter-spacing:1px">${online ? "Or pay by bank transfer" : "Pay by bank transfer"}</p>${table(bank)}` : ""}
+${usd.length ? `<p style="padding:16px 20px 0;margin:0;font-size:13px;color:#4a5568;text-transform:uppercase;letter-spacing:1px">Paying from abroad? Dollar (USD) account</p>${table(usd)}<p style="font-size:12px;color:#888;padding:6px 20px 0;margin:0">Please contact us for the dollar amount before you transfer.</p>` : ""}
 <p style="font-size:12px;color:#888;padding:0 20px">Optional extras such as packaging or insurance can be added when you pay online.</p>`);
   const text = [
     `Hello ${firstName},`, "", intro, "", `Amount due: ${fmtNaira(due)}`, "",
     ...details.map(([k, v]) => `${k}: ${v}`), "",
     ...(bank.length ? [...bank.map(([k, v]) => `${k}: ${v}`), ""] : []),
+    ...(usd.length ? ["Paying from abroad? Dollar (USD) account:", ...usd.map(([k, v]) => `${k}: ${v}`), "Please contact us for the dollar amount before you transfer.", ""] : []),
     online ? `Pay online: ${payLink(s)}` : `Track your shipment: ${trackLink(s.ref)}`,
   ].join("\n");
   return sendCustomerEmail({ to, subject: `Invoice for shipment ${s.ref}: ${fmtNaira(due)} due`, html, text });
@@ -2628,6 +2638,11 @@ app.put(`${P}/admin/site-contact`, async (c) => {
       bankName: str(b.bankName, 80),
       accountName: str(b.accountName, 120),
       accountNumber: str(b.accountNumber, 20).replace(/\s/g, ""),
+      usdBankName: str(b.usdBankName, 80),
+      usdAccountName: str(b.usdAccountName, 120),
+      usdAccountNumber: str(b.usdAccountNumber, 40).replace(/\s/g, "").toUpperCase(),
+      usdSwift: str(b.usdSwift, 20).replace(/\s/g, "").toUpperCase(),
+      usdNote: str(b.usdNote, 300),
       facebook: str(b.facebook, 200),
       instagram: str(b.instagram, 200),
       x: str(b.x, 200),
@@ -2646,6 +2661,12 @@ app.put(`${P}/admin/site-contact`, async (c) => {
       return c.json({ error: "Please fill in the bank name, account name and account number, or leave all three empty" }, 400);
     }
     if (next.accountNumber && !/^\d{10}$/.test(next.accountNumber)) return c.json({ error: "The account number should be 10 digits" }, 400);
+    const anyUsd = next.usdBankName || next.usdAccountName || next.usdAccountNumber || next.usdSwift || next.usdNote;
+    if (anyUsd && !(next.usdBankName && next.usdAccountName && next.usdAccountNumber)) {
+      return c.json({ error: "For the dollar account, please fill in the bank, account name and account number, or leave it all empty" }, 400);
+    }
+    if (next.usdAccountNumber && !/^[A-Z0-9]{6,34}$/.test(next.usdAccountNumber)) return c.json({ error: "The dollar account number should be 6 to 34 letters or digits" }, 400);
+    if (next.usdSwift && !/^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(next.usdSwift)) return c.json({ error: "The SWIFT code should be 8 or 11 characters, like GTBINGLA" }, 400);
     if (!next.email || !EMAIL_RE.test(next.email)) return c.json({ error: "Please enter a valid email address" }, 400);
     if (!next.phone) return c.json({ error: "Please enter a phone number" }, 400);
     if (!next.address) return c.json({ error: "Please enter the office address" }, 400);

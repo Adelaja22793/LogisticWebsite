@@ -1058,6 +1058,7 @@ function SiteContactEditor() {
   const badWa = was.length > 2 || waNums.some((n) => !n);
   const badPhone = phones.length > 2;
   const badSocial = SOCIALS.some((so) => !!(form[so.key] ?? "").trim() && !socialUrl(so.key, form[so.key]));
+  const badSwift = !!form.usdSwift && ![8, 11].includes(form.usdSwift.length);
   return (
     <div className="grid lg:grid-cols-[1fr_320px] gap-6">
       <form onSubmit={save} className="bg-white border border-[#d4cbbf] p-8 space-y-5">
@@ -1115,6 +1116,33 @@ function SiteContactEditor() {
           </div>
         </div>
         <div className="border-t border-[#d4cbbf] pt-5">
+          <div className="text-sm text-[#0B1929] font-medium">Dollar (USD) account</div>
+          <p className="text-xs text-[#4a5568] mt-0.5 mb-3">For customers paying from abroad. It shows on invoices under "Paying from abroad?". Leave empty to hide it.</p>
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div>
+              <label className={label}>Bank</label>
+              <input value={form.usdBankName ?? ""} onChange={(e) => set("usdBankName", e.target.value)} className={input} placeholder="e.g. Zenith Bank" />
+            </div>
+            <div>
+              <label className={label}>Account number</label>
+              <input value={form.usdAccountNumber ?? ""} onChange={(e) => set("usdAccountNumber", e.target.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 34))} className={`${input} mono`} placeholder="Dollar (domiciliary) account" />
+            </div>
+            <div>
+              <label className={label}>Account name</label>
+              <input value={form.usdAccountName ?? ""} onChange={(e) => set("usdAccountName", e.target.value)} className={input} placeholder="As it appears on the account" />
+            </div>
+            <div>
+              <label className={label}>SWIFT / BIC code</label>
+              <input value={form.usdSwift ?? ""} onChange={(e) => set("usdSwift", e.target.value.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 11))} className={`${input} mono`} placeholder="e.g. ZEIBNGLA" />
+              {!!form.usdSwift && ![8, 11].includes(form.usdSwift.length) && <p className="text-xs text-red-500 mt-1">SWIFT codes have 8 or 11 characters.</p>}
+            </div>
+          </div>
+          <div className="mt-4">
+            <label className={label}>Other details (optional)</label>
+            <textarea rows={2} value={form.usdNote ?? ""} onChange={(e) => set("usdNote", e.target.value)} className={`${input} resize-none`} placeholder="e.g. Correspondent bank: Citibank New York, SWIFT CITIUS33" />
+          </div>
+        </div>
+        <div className="border-t border-[#d4cbbf] pt-5">
           <div className="text-sm text-[#0B1929] font-medium">Social media</div>
           <p className="text-xs text-[#4a5568] mt-0.5 mb-3">Paste the link to each page, or just the @handle. Icons show in the website footer and contact section. Leave empty to hide one.</p>
           <div className="grid sm:grid-cols-2 gap-4">
@@ -1132,7 +1160,7 @@ function SiteContactEditor() {
           </div>
         </div>
         {msg && <p className={`text-sm ${msg.ok ? "text-green-700" : "text-red-500"}`}>{msg.ok ? "✓ " : ""}{msg.text}</p>}
-        <button type="submit" disabled={saving || !touched || badWa || badPhone || badSocial} className="btn-gold px-6 py-3 text-sm rounded-sm font-semibold disabled:opacity-50">
+        <button type="submit" disabled={saving || !touched || badWa || badPhone || badSocial || badSwift} className="btn-gold px-6 py-3 text-sm rounded-sm font-semibold disabled:opacity-50">
           {saving ? "Saving…" : "Save Details"}
         </button>
       </form>
@@ -1157,6 +1185,16 @@ function SiteContactEditor() {
             <div>{form.bankName || "—"}</div>
             <div className="mono text-white">{form.accountNumber}</div>
             <div>{form.accountName || "—"}</div>
+          </div>
+        )}
+        {form.usdAccountNumber && (
+          <div className="mt-6 pt-4 border-t border-white/10 text-sm text-white/70 space-y-1">
+            <div className="text-[#C9A84C] text-xs tracking-widest uppercase mb-2">Dollar account on invoices</div>
+            <div>{form.usdBankName || "—"}</div>
+            <div className="mono text-white">{form.usdAccountNumber}</div>
+            <div>{form.usdAccountName || "—"}</div>
+            {form.usdSwift && <div className="mono">SWIFT: {form.usdSwift}</div>}
+            {form.usdNote && <div className="text-xs whitespace-pre-line">{form.usdNote}</div>}
           </div>
         )}
       </div>
